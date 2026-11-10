@@ -1,6 +1,8 @@
 # ASCII Spin Wallpapers
 
-Spinning ASCII-art Earth and Moon live wallpapers for Windows: one per monitor, no Wallpaper Engine or Lively needed, and close to zero CPU.
+Spinning ASCII-art planets as live wallpapers for Windows. You get the whole solar system: the Sun, Mercury through Neptune, the Moon and Pluto. Each monitor can show a different one, there's no Wallpaper Engine or Lively needed, and it uses close to zero CPU.
+
+![All eleven bodies](docs/gallery.png)
 
 | Earth | Moon |
 |---|---|
@@ -8,70 +10,65 @@ Spinning ASCII-art Earth and Moon live wallpapers for Windows: one per monitor, 
 
 *(The GIFs are cropped and slowed down. The real thing is full-screen at 15 fps.)*
 
-## What's in it
+## The bodies
 
-**Earth**
-- Real continent outlines, sampled from a 1 km land/sea mask, with a tilted axis and gentle side lighting
-- Cloud bands that drift and change shape (tropics plus the mid-latitude storm tracks), with arctic sea ice and a faint atmosphere halo
+| | Details |
+|---|---|
+| **Sun** | Limb-darkened disc with boiling granulation, sunspot groups, a streamer corona and flickering prominences |
+| **Mercury** | Heavily cratered, with rayed craters, smooth northern plains and the Caloris basin |
+| **Venus** | Swirling, Y-shaped cloud tops; spins backwards (retrograde) |
+| **Earth** | Real continent outlines from a 1 km land mask, drifting cloud bands, arctic sea ice, an atmosphere halo |
+| **Moon** | Maria roughly where the real ones are, about 270 shaded craters, rays from Tycho and Copernicus, a soft terminator |
+| **Mars** | Dark albedo regions, polar ice caps, Olympus Mons and the Tharsis volcanoes, Valles Marineris, Hellas |
+| **Jupiter** | Belts and zones with turbulent edges, the Great Red Spot with its bright collar, white ovals |
+| **Saturn** | Shadowed rings with the Cassini division and Encke gap, plus the north-polar hexagon |
+| **Uranus** | Tipped on its side with thin, narrow rings and a bright polar cap |
+| **Neptune** | Great Dark Spot with bright companion clouds, and the "Scooter" |
+| **Pluto** | Tombaugh Regio, the "heart", including the smooth crater-free Sputnik Planitia, plus the dark Cthulhu region; spins backwards |
 
-**Moon**
-- Dark maria roughly where the real ones are
-- About 270 craters with bump-mapped shading, plus Tycho and Copernicus with bright ray systems
-- Fixed sunlight, so a soft terminator sweeps across features as it turns
+**Everywhere:** twinkling stars, occasional shooting stars, and a seamless loop.
 
-**Both**
-- A twinkling star field, a shooting star now and then, and a seamless loop (40 s Earth, 60 s Moon)
+**Colors:** each body has an optional color tint (the Sun is orange, Mars rust, Neptune blue). Turn it off for classic white-on-black.
 
 ## Using it
 
-1. Download or clone the repo, or grab the ready-to-run zip from **Releases**.
-2. Build the player by double-clicking `player\build.bat`. It uses the C# compiler that ships with Windows, so nothing needs installing.
-3. Run `player\AsciiWallpaper.exe`. The `player` folder already holds `wallpaper.ini` and both `.asciiloop` files, and the release zip is laid out the same way. You can move the folder anywhere, as long as it stays together.
-4. To stop it or change it, right-click the **@** tray icon:
-   - **Pause**
-   - **Start with Windows**
-   - **Edit settings**
-   - **Reload**
-   - **Exit** (puts your normal wallpaper back)
+1. Grab `AsciiWallpaper.zip` from **Releases**, unzip it anywhere and run `AsciiWallpaper.exe`. To build it yourself instead, run `player\build.bat`, which uses the C# compiler that ships with Windows, so nothing needs installing.
+2. Right-click the **@** tray icon:
+   - **Monitor 1 / Monitor 2 / …**: pick any body for each connected monitor, or *None* to show your normal wallpaper there
+   - **Surprise me**: random bodies on every monitor
+   - **Colors**: tinted or white-on-black
+   - **Spin speed**: ½×, 1×, 2× or 4×
+   - **Pause when**: another app is focused / a window is maximized or fullscreen / never
+   - **Pause now**, **Start with Windows**, **Open folder**, **Reload**, **Exit** (Exit puts your normal wallpaper back)
 
-If Wallpaper Engine is running, quit it first, or the two will fight over the desktop.
+Your choices are saved in `wallpaper.ini` next to the exe. If Wallpaper Engine is running, quit it first, or the two will fight over the desktop.
 
-### Settings (`wallpaper.ini`)
-
-```ini
-DISPLAY1 = earth_1920x1080.asciiloop   # which animation goes on which monitor ("primary" also works)
-DISPLAY2 = moon_2560x1600.asciiloop
-pause = focus                          # focus | maximized | never
-```
-
-| `pause =` | Behaviour |
-|---|---|
-| `focus` (default) | Animates only while the desktop itself is focused. Click any app and it freezes, which is how Wallpaper Engine's "pause when another app is focused" works. |
-| `maximized` | Keeps animating, but pauses a monitor while a maximized or fullscreen window covers it. |
-| `never` | Always animates. |
+**Other screen sizes:** the release includes 1920×1080 and 2560×1600 renders, and the player picks whichever is closest to each monitor. For a perfect fit on another size, render your own (see below) and drop the files into the folder.
 
 ## Why it's so light
 
-- **Everything is pre-rendered.** `ascii_spin.py` does all the 3D maths once and saves each loop as character grids. Frame 0 is stored in full, and every later frame stores only the cells that changed. The whole Earth loop is 229 KB.
-- **The player only copies what changed.** Each frame it applies about 150–250 changed cells by memory-copying glyph tiles from a small pre-drawn font atlas, then repaints just those strips. The globe and the sky are separate windows, so the twinkling sky only repaints twice a second (or at full speed while a shooting star is crossing).
+- **Everything is pre-rendered.** `ascii_spin.py` does all the 3D maths once (lighting, bump-mapped craters, rings and their shadows) and saves each loop as character grids. Frame 0 is stored in full, and every later frame stores only the cells that changed. A whole planet is 25–530 KB, and all eleven at two resolutions come to 4.5 MB.
+- **The player only copies what changed.** Each frame it applies a few hundred changed cells by memory-copying glyph tiles from a small pre-drawn font atlas, then repaints just those strips. The planet and the sky are separate windows, so the twinkling sky only repaints twice a second (or at full speed while a shooting star is crossing).
+- **Only what's on screen is loaded.** Having eleven bodies to choose from costs disk space, not memory.
 - **Paused means fully idle.** The animation timer stops, there's no polling, and focus changes arrive as a Windows event. That's 0% CPU.
 
-Measured on a 20-thread laptop with both monitors running (1920×1080 plus 2560×1600): about 2–5% of one core while animating, which is roughly 0.1–0.25% of the whole CPU, about 60 MB of RAM, and 0% while paused.
+Measured on a 20-thread laptop: about 2–5% of one core while animating, which is roughly 0.1–0.25% of the whole CPU, about 50–60 MB of RAM, and 0% while paused.
 
-The player is a single small C# file (Win32 + GDI, .NET Framework 4, no dependencies). It parents its windows into the desktop's wallpaper layer behind the icons (the `WorkerW` window), using layered child windows so it also works on Windows 11 24H2+. If Explorer restarts or the display layout changes, it reattaches itself.
+The player is a single small C# file (Win32 + GDI, .NET Framework 4, no dependencies). It parents its windows into the desktop's wallpaper layer behind the icons (the `WorkerW` window), using layered child windows so it also works on Windows 11 24H2+. If Explorer restarts, a monitor is plugged in or unplugged, or the display layout changes, it reattaches itself.
 
 ## Making your own
 
 ```bash
 pip install -r requirements.txt
-python ascii_spin.py earth --w 1920 --h 1080         # writes earth_1920x1080.asciiloop + .mp4
-python ascii_spin.py moon  --w 2560 --h 1600 --period 90 --scale 1.2
-python ascii_spin.py moon  --preview 0.3              # one PNG, 30% of the way through the loop
+python ascii_spin.py saturn --w 3840 --h 2160 --no-mp4 --out player   # one body at 4K
+python ascii_spin.py all --w 1920 --h 1200 --no-mp4 --out player      # every body, in parallel
+python ascii_spin.py jupiter --period 20 --scale 1.3                  # faster spin, bigger characters
+python ascii_spin.py mars --preview 0.3                               # one PNG, 30% of the way through the loop
 ```
 
 - `--period` is seconds per rotation.
 - `--scale` is character size.
 - `--fps` is the frame rate.
-- `--no-mp4` skips the video.
+- Leaving out `--no-mp4` also writes a looping MP4 of the animation.
 
-The MP4 is the same animation as a seamless looping video, which is handy for previews or other wallpaper apps.
+Each body is a row in the `BODIES` table in `ascii_spin.py` (size, tilt, spin, tint), with its surface defined just below it, so adding a new world is mostly data.

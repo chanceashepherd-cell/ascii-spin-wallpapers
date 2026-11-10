@@ -98,6 +98,7 @@ class Anim
 {
     public int Cols, Rows, CW, CH, FontPx, Fps, Frames, Baseline;
     public Rectangle Box;     // cells around the sphere: redrawn every frame (the sky outside only now and then)
+    public Color Tint;        // the body's color when "Colors" is on
     public string Chars;
     public byte[] C0, G0, Body;
     public int[] DOff, DCount;
@@ -107,17 +108,18 @@ class Anim
     {
         byte[] f = File.ReadAllBytes(path);
         string name = Path.GetFileName(path);
-        if (f.Length < 38 || Encoding.ASCII.GetString(f, 0, 4) != "ASCL") throw new Exception(name + " is not an .asciiloop file");
+        if (f.Length < 44 || Encoding.ASCII.GetString(f, 0, 4) != "ASCL") throw new Exception(name + " is not an .asciiloop file");
         Func<int, int> u16 = o => BitConverter.ToUInt16(f, o);
-        if (u16(4) != 3) throw new Exception(name + " is from a different version of ascii_spin.py; re-export it");
+        if (u16(4) != 4) throw new Exception(name + " is from a different version of ascii_spin.py; re-export it");
         var a = new Anim();
         a.Cols = u16(6); a.Rows = u16(8); a.CW = u16(10); a.CH = u16(12); a.FontPx = u16(14); a.Fps = u16(16);
         int nchars = u16(22);
         a.Baseline = u16(24);
         a.Box = Rectangle.FromLTRB(u16(26), u16(28), u16(30), u16(32));
-        a.Frames = (int)BitConverter.ToUInt32(f, 34);
-        a.Chars = Encoding.Unicode.GetString(f, 38, nchars * 2);
-        int start = 38 + nchars * 2;
+        a.Tint = Color.FromArgb(u16(34), u16(36), u16(38));
+        a.Frames = (int)BitConverter.ToUInt32(f, 40);
+        a.Chars = Encoding.Unicode.GetString(f, 44, nchars * 2);
+        int start = 44 + nchars * 2;
         using (var ds = new DeflateStream(new MemoryStream(f, start, f.Length - start), CompressionMode.Decompress))
         using (var ms = new MemoryStream())
         {
@@ -233,10 +235,12 @@ class Wall : IDisposable
     public readonly Rectangle Mon;
     public readonly int OffX, OffY;
     public bool Playing;
+    public double Speed = 1.0;
     public IntPtr BackDC;
     readonly byte[] cc, cg;
     readonly IntPtr parent;
     readonly Layer sky, globe;
+    readonly bool color;
     IntPtr atlasDC, atlasBmp, atlasOldBmp, font, atlasOldFont, atlasBits;
     IntPtr backBmp, backOldBmp, backBits;
     int atlasW, frame;
@@ -244,9 +248,9 @@ class Wall : IDisposable
     long lastMs, lastSkyMs;
     bool skyUrgent;
 
-    public Wall(Anim a, Rectangle mon, IntPtr worker)
+    public Wall(Anim a, Rectangle mon, IntPtr worker, bool color, double speed)
     {
-        A = a; Mon = mon; parent = worker;
+        A = a; Mon = mon; parent = worker; this.color = color; Speed = speed;
         cc = (byte[])a.C0.Clone(); cg = (byte[])a.G0.Clone();
         OffX = (mon.Width - a.Cols * a.CW) / 2;
         OffY = (mon.Height - a.Rows * a.CH) / 2;
@@ -302,8 +306,9 @@ class Wall : IDisposable
         N.SetTextAlign(atlasDC, 24);  // TA_BASELINE: match the renderer's baseline exactly
         for (int g = 1; g < 16; g++)
         {
-            uint v = (uint)Math.Round(g * 255.0 / 15);
-            N.SetTextColor(atlasDC, v | (v << 8) | (v << 16));
+            Color t = color ? A.Tint : Color.White;
+            uint rr = (uint)Math.Round(t.R * g / 15.0), gg = (uint)Math.Round(t.G * g / 15.0), bb = (uint)Math.Round(t.B * g / 15.0);
+            N.SetTextColor(atlasDC, rr | (gg << 8) | (bb << 16));
             for (int c = 1; c < n; c++)
             {
                 var rc = new N.RECT { L = c * A.CW, T = g * A.CH, R = (c + 1) * A.CW, B = (g + 1) * A.CH };
@@ -334,7 +339,7 @@ class Wall : IDisposable
     public void Tick(long nowMs)
     {
         if (!Playing) return;
-        pos += (nowMs - lastMs) * A.Fps / 1000.0;
+        pos += (nowMs - lastMs) * A.Fps * Speed / 1000.0;
         lastMs = nowMs;
         int steps = (int)pos;
         if (steps <= 0) return;
@@ -401,6 +406,11 @@ class Listener : NativeWindow
 class App : ApplicationContext
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    // menu order; any other <name>_<W>x<H>.asciiloop files in the folder are listed after these
+    static readonly string[] Order = { "sun", "mercury", "venus", "earth", "moon", "mars", "jupiter", "saturn", "uranus", "neptune", "pluto" };
+    static readonly System.Text.RegularExpressions.Regex FileRx =
+        new System.Text.RegularExpressions.Regex(@"^(.+)_(\d+)x(\d+)\.asciiloop$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     readonly string dir = AppDomain.CurrentDomain.BaseDirectory;
     readonly List<Wall> walls = new List<Wall>();
     readonly Dictionary<string, Anim> cache = new Dictionary<string, Anim>();
@@ -409,12 +419,18 @@ class App : ApplicationContext
     readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
     readonly System.Windows.Forms.Timer rebuild = new System.Windows.Forms.Timer();
     readonly NotifyIcon tray = new NotifyIcon();
-    readonly ToolStripMenuItem pauseItem, startupItem;
+    readonly ContextMenuStrip menu = new ContextMenuStrip();
     readonly N.WinEventProc onForeground;  // kept alive so the hook isn't garbage-collected
     readonly IntPtr hook;
     readonly uint myPid = (uint)Process.GetCurrentProcess().Id;
     readonly Listener listener;
+    readonly Random rng = new Random();
+
+    // settings (wallpaper.ini)
+    readonly Dictionary<string, string> assign = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // DISPLAYn -> body
     string mode = "focus";
+    bool colors = true;
+    double speed = 1.0;
     bool manualPause;
 
     public App()
@@ -429,16 +445,9 @@ class App : ApplicationContext
         rebuild.Interval = 2500;
         rebuild.Tick += delegate { rebuild.Stop(); Build(); };
 
-        var menu = new ContextMenuStrip();
-        pauseItem = new ToolStripMenuItem("Pause", null, delegate { manualPause = !manualPause; pauseItem.Checked = manualPause; Evaluate(); });
-        startupItem = new ToolStripMenuItem("Start with Windows", null, delegate { ToggleStartup(); });
-        startupItem.Checked = StartupEnabled();
-        menu.Items.Add(pauseItem);
-        menu.Items.Add(startupItem);
-        menu.Items.Add(new ToolStripMenuItem("Edit settings", null, delegate { Process.Start("notepad.exe", "\"" + Path.Combine(dir, "wallpaper.ini") + "\""); }));
-        menu.Items.Add(new ToolStripMenuItem("Reload", null, delegate { Build(); }));
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem("Exit", null, delegate { ExitThread(); }));
+        LoadConfig();
+        menu.Opening += (s, e) => { PopulateMenu(); e.Cancel = false; };
+        PopulateMenu();
         tray.ContextMenuStrip = menu;
         tray.Icon = MakeIcon();
         tray.Text = "ASCII Wallpaper";
@@ -470,20 +479,182 @@ class App : ApplicationContext
         return Icon.FromHandle(bmp.GetHicon());
     }
 
-    Dictionary<string, string> ReadConfig()
+    // ------------------------------------------------------------------ settings
+
+    static string Id(Screen s) { return s.DeviceName.TrimStart('\\', '.'); } // "\\.\DISPLAY1" -> "DISPLAY1"
+
+    static string Title(string body) { return body.Length == 0 ? body : char.ToUpperInvariant(body[0]) + body.Substring(1); }
+
+    void LoadConfig()
     {
-        var cfg = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        assign.Clear();
         string path = Path.Combine(dir, "wallpaper.ini");
-        if (!File.Exists(path)) return cfg;
+        if (!File.Exists(path)) return;
         foreach (string raw in File.ReadAllLines(path))
         {
             string line = raw.Trim();
             if (line.Length == 0 || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
             int eq = line.IndexOf('=');
-            if (eq > 0) cfg[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
+            if (eq <= 0) continue;
+            string key = line.Substring(0, eq).Trim(), val = line.Substring(eq + 1).Trim();
+            int hash = val.IndexOf(" #");
+            if (hash >= 0) val = val.Substring(0, hash).Trim();
+            switch (key.ToLowerInvariant())
+            {
+                case "pause": mode = val.ToLowerInvariant(); break;
+                case "colors": colors = !val.Equals("off", StringComparison.OrdinalIgnoreCase) && val != "0" && !val.Equals("false", StringComparison.OrdinalIgnoreCase); break;
+                case "speed": double sp; if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sp) && sp > 0) speed = sp; break;
+                default:
+                    var mm = FileRx.Match(Path.GetFileName(val));  // older configs name the file; keep just the body
+                    assign[key] = mm.Success ? mm.Groups[1].Value.ToLowerInvariant() : val.ToLowerInvariant();
+                    break;
+            }
         }
-        return cfg;
     }
+
+    void SaveConfig()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("# ASCII Wallpaper settings. Easiest to change from the @ tray icon; edits here apply on Reload.");
+        sb.AppendLine("#");
+        sb.AppendLine("# Which body goes on which monitor: " + string.Join(", ", Available().Keys) + ", or none.");
+        sb.AppendLine("# The player picks the <body>_<W>x<H>.asciiloop file closest to that monitor's resolution.");
+        foreach (var kv in assign) sb.AppendLine(kv.Key + " = " + kv.Value);
+        sb.AppendLine();
+        sb.AppendLine("# When to pause (paused = zero CPU): focus = whenever another app is focused,");
+        sb.AppendLine("# maximized = only while a maximized/fullscreen window covers that monitor, never = always animate");
+        sb.AppendLine("pause = " + mode);
+        sb.AppendLine("colors = " + (colors ? "on" : "off"));
+        sb.AppendLine("speed = " + speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        try { File.WriteAllText(Path.Combine(dir, "wallpaper.ini"), sb.ToString()); }
+        catch (Exception e) { tray.ShowBalloonTip(6000, "ASCII Wallpaper", "Couldn't save settings: " + e.Message, ToolTipIcon.Warning); }
+    }
+
+    /// body name -> its rendered files (path, width, height), in menu order
+    Dictionary<string, List<Tuple<string, int, int>>> Available()
+    {
+        var found = new Dictionary<string, List<Tuple<string, int, int>>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in Directory.GetFiles(dir, "*.asciiloop"))
+        {
+            var m = FileRx.Match(Path.GetFileName(f));
+            if (!m.Success) continue;
+            string body = m.Groups[1].Value.ToLowerInvariant();
+            if (!found.ContainsKey(body)) found[body] = new List<Tuple<string, int, int>>();
+            found[body].Add(Tuple.Create(f, int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value)));
+        }
+        var ordered = new Dictionary<string, List<Tuple<string, int, int>>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var b in Order) if (found.ContainsKey(b)) ordered[b] = found[b];
+        var rest = new List<string>(found.Keys);
+        rest.Sort(StringComparer.OrdinalIgnoreCase);
+        foreach (var b in rest) if (!ordered.ContainsKey(b)) ordered[b] = found[b];
+        return ordered;
+    }
+
+    /// The file for this body that best matches the monitor (exact resolution, else the closest one).
+    static string BestFile(List<Tuple<string, int, int>> files, Rectangle mon)
+    {
+        string best = null; long score = long.MaxValue;
+        foreach (var f in files)
+        {
+            long s = Math.Abs((long)f.Item3 - mon.Height) * 4 + Math.Abs((long)f.Item2 - mon.Width);
+            if (s < score) { score = s; best = f.Item1; }
+        }
+        return best;
+    }
+
+    // ------------------------------------------------------------------ menu
+
+    void PopulateMenu()
+    {
+        menu.Items.Clear();
+        var avail = Available();
+        var screens = new List<Screen>(Screen.AllScreens);
+        screens.Sort((p, q) => p.Bounds.X != q.Bounds.X ? p.Bounds.X.CompareTo(q.Bounds.X) : p.Bounds.Y.CompareTo(q.Bounds.Y));
+        foreach (var screen in screens)
+        {
+            string id = Id(screen), current;
+            assign.TryGetValue(id, out current);
+            string num = id.StartsWith("DISPLAY", StringComparison.OrdinalIgnoreCase) ? id.Substring(7) : id;
+            string label = "Monitor " + num + "  Â·  " + screen.Bounds.Width + "Ã—" + screen.Bounds.Height + (screen.Primary ? "  (main)" : "") +
+                           (string.IsNullOrEmpty(current) || current == "none" ? "" : "  â€”  " + Title(current));
+            var sub = new ToolStripMenuItem(label);
+            foreach (var body in avail.Keys)
+            {
+                string b = body;
+                var item = new ToolStripMenuItem(Title(b), null, delegate { assign[id] = b; SaveConfig(); Build(); });
+                item.Checked = b.Equals(current, StringComparison.OrdinalIgnoreCase);
+                sub.DropDownItems.Add(item);
+            }
+            sub.DropDownItems.Add(new ToolStripSeparator());
+            var none = new ToolStripMenuItem("None (normal wallpaper)", null, delegate { assign[id] = "none"; SaveConfig(); Build(); });
+            none.Checked = string.IsNullOrEmpty(current) || current == "none";
+            sub.DropDownItems.Add(none);
+            menu.Items.Add(sub);
+        }
+        menu.Items.Add(new ToolStripMenuItem("Surprise me", null, delegate { Shuffle(); }));
+        menu.Items.Add(new ToolStripSeparator());
+
+        var colorItem = new ToolStripMenuItem("Colors", null, delegate { colors = !colors; SaveConfig(); Build(); });
+        colorItem.Checked = colors;
+        menu.Items.Add(colorItem);
+
+        var speedMenu = new ToolStripMenuItem("Spin speed");
+        foreach (var opt in new[] { Tuple.Create("Slow  (Â½Ã—)", 0.5), Tuple.Create("Normal", 1.0), Tuple.Create("Fast  (2Ã—)", 2.0), Tuple.Create("Ludicrous  (4Ã—)", 4.0) })
+        {
+            double v = opt.Item2;
+            var it = new ToolStripMenuItem(opt.Item1, null, delegate { speed = v; foreach (var w in walls) w.Speed = v; SaveConfig(); });
+            it.Checked = Math.Abs(speed - v) < 1e-6;
+            speedMenu.DropDownItems.Add(it);
+        }
+        menu.Items.Add(speedMenu);
+
+        var pauseMenu = new ToolStripMenuItem("Pause when");
+        foreach (var opt in new[] { Tuple.Create("Another app is focused", "focus"),
+                                    Tuple.Create("A window is maximized or fullscreen", "maximized"),
+                                    Tuple.Create("Never (always animate)", "never") })
+        {
+            string v = opt.Item2;
+            var it = new ToolStripMenuItem(opt.Item1, null, delegate
+            {
+                mode = v; SaveConfig();
+                poll.Interval = mode == "maximized" ? 1000 : 5000;
+                Evaluate();
+            });
+            it.Checked = mode == v;
+            pauseMenu.DropDownItems.Add(it);
+        }
+        menu.Items.Add(pauseMenu);
+
+        var pauseNow = new ToolStripMenuItem("Pause now", null, delegate { manualPause = !manualPause; Evaluate(); });
+        pauseNow.Checked = manualPause;
+        menu.Items.Add(pauseNow);
+        menu.Items.Add(new ToolStripSeparator());
+
+        var startup = new ToolStripMenuItem("Start with Windows", null, delegate { ToggleStartup(); });
+        startup.Checked = StartupEnabled();
+        menu.Items.Add(startup);
+        menu.Items.Add(new ToolStripMenuItem("Open folder", null, delegate { Process.Start("explorer.exe", "\"" + dir + "\""); }));
+        menu.Items.Add(new ToolStripMenuItem("Reload", null, delegate { LoadConfig(); Build(); }));
+        menu.Items.Add(new ToolStripMenuItem("Exit", null, delegate { ExitThread(); }));
+    }
+
+    /// Random bodies, all different, on every monitor.
+    void Shuffle()
+    {
+        var bodies = new List<string>(Available().Keys);
+        if (bodies.Count == 0) return;
+        foreach (var screen in Screen.AllScreens)
+        {
+            string current; assign.TryGetValue(Id(screen), out current);
+            var choices = bodies.FindAll(b => b != current && !assign.ContainsValue(b));
+            if (choices.Count == 0) choices = bodies;
+            assign[Id(screen)] = choices[rng.Next(choices.Count)];
+        }
+        SaveConfig();
+        Build();
+    }
+
+    // ------------------------------------------------------------------ wallpapers
 
     static IntPtr FindWallpaperLayer()
     {
@@ -507,31 +678,38 @@ class App : ApplicationContext
     {
         foreach (var w in walls) w.Dispose();
         walls.Clear();
-        var cfg = ReadConfig();
-        string m;
-        mode = cfg.TryGetValue("pause", out m) ? m.ToLowerInvariant() : "focus";
+        var avail = Available();
         IntPtr layer = FindWallpaperLayer();
         int fps = 1;
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var showing = new List<string>();
         foreach (var screen in Screen.AllScreens)
         {
-            string id = screen.DeviceName.TrimStart('\\', '.');  // "\\.\DISPLAY1" -> "DISPLAY1"
-            string file;
-            if (!cfg.TryGetValue(id, out file) && !(screen.Primary && cfg.TryGetValue("primary", out file))) continue;
-            if (string.IsNullOrEmpty(file) || file.Equals("none", StringComparison.OrdinalIgnoreCase)) continue;
-            string path = Path.IsPathRooted(file) ? file : Path.Combine(dir, file);
+            string id = Id(screen), body;
+            if (!assign.TryGetValue(id, out body) && !(screen.Primary && assign.TryGetValue("primary", out body))) continue;
+            if (string.IsNullOrEmpty(body) || body == "none") continue;
+            string path;
+            if (body.EndsWith(".asciiloop", StringComparison.OrdinalIgnoreCase)) path = Path.Combine(dir, body);
+            else if (avail.ContainsKey(body)) path = BestFile(avail[body], screen.Bounds);
+            else { tray.ShowBalloonTip(6000, "ASCII Wallpaper", "No animation files for '" + body + "' in " + dir, ToolTipIcon.Warning); continue; }
             try
             {
                 Anim a;
                 if (!cache.TryGetValue(path, out a)) cache[path] = a = Anim.Load(path);
-                walls.Add(new Wall(a, screen.Bounds, layer));
-                fps = Math.Max(fps, a.Fps);
+                used.Add(path);
+                walls.Add(new Wall(a, screen.Bounds, layer, colors, speed));
+                fps = Math.Max(fps, (int)Math.Ceiling(a.Fps * speed));
+                showing.Add(Title(body));
             }
             catch (Exception e)
             {
                 tray.ShowBalloonTip(8000, "ASCII Wallpaper", id + ": " + e.Message, ToolTipIcon.Error);
             }
         }
-        tick.Interval = Math.Max(10, 1000 / fps);
+        foreach (var k in new List<string>(cache.Keys)) if (!used.Contains(k)) cache.Remove(k); // free what isn't shown
+        string tip = "ASCII Wallpaper" + (showing.Count > 0 ? ": " + string.Join(" Â· ", showing) : "");
+        tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        tick.Interval = Math.Max(10, 1000 / Math.Min(fps, 60));
         // maximized mode re-checks window coverage every second; otherwise just a cheap health check every 5 s
         poll.Interval = mode == "maximized" ? 1000 : 5000;
         poll.Enabled = true;
@@ -597,7 +775,6 @@ class App : ApplicationContext
             if (StartupEnabled()) k.DeleteValue("AsciiWallpaper", false);
             else k.SetValue("AsciiWallpaper", "\"" + Application.ExecutablePath + "\"");
         }
-        startupItem.Checked = StartupEnabled();
     }
 
     protected override void ExitThreadCore()
