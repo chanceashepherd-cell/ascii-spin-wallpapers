@@ -1,4 +1,4 @@
-// AsciiWallpaper: plays .asciiloop animations as a live desktop wallpaper, one per monitor.
+﻿// AsciiWallpaper: plays .asciiloop animations as a live desktop wallpaper, one per monitor.
 //
 // Low-cost by design: frames are pre-rendered as character grids and stored as deltas, so each
 // tick only blits the few hundred character cells that changed, from a tiny pre-drawn glyph atlas.
@@ -66,6 +66,10 @@ static class N
     [DllImport("user32.dll")] public static extern bool InvalidateRect(IntPtr h, ref RECT r, bool erase);
     [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT v, int size);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+    [DllImport("gdi32.dll")] public static extern int CombineRgn(IntPtr dst, IntPtr a, IntPtr b, int mode);
 
     [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
     [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
@@ -98,7 +102,7 @@ class Anim
 {
     public int Cols, Rows, CW, CH, FontPx, Fps, Frames, Baseline;
     public Rectangle Box;     // cells around the sphere: redrawn every frame (the sky outside only now and then)
-    public Color Tint;        // the body's color when "Colors" is on
+    public Color[] Palette;   // up to 16 colors; each cell's color byte is palette << 4 | gray level
     public string Chars;
     public byte[] C0, G0, Body;
     public int[] DOff, DCount;
@@ -108,18 +112,21 @@ class Anim
     {
         byte[] f = File.ReadAllBytes(path);
         string name = Path.GetFileName(path);
-        if (f.Length < 44 || Encoding.ASCII.GetString(f, 0, 4) != "ASCL") throw new Exception(name + " is not an .asciiloop file");
+        if (f.Length < 40 || Encoding.ASCII.GetString(f, 0, 4) != "ASCL") throw new Exception(name + " is not an .asciiloop file");
         Func<int, int> u16 = o => BitConverter.ToUInt16(f, o);
-        if (u16(4) != 4) throw new Exception(name + " is from a different version of ascii_spin.py; re-export it");
+        if (u16(4) != 5) throw new Exception(name + " is from a different version of ascii_spin.py; re-export it");
         var a = new Anim();
         a.Cols = u16(6); a.Rows = u16(8); a.CW = u16(10); a.CH = u16(12); a.FontPx = u16(14); a.Fps = u16(16);
         int nchars = u16(22);
         a.Baseline = u16(24);
         a.Box = Rectangle.FromLTRB(u16(26), u16(28), u16(30), u16(32));
-        a.Tint = Color.FromArgb(u16(34), u16(36), u16(38));
-        a.Frames = (int)BitConverter.ToUInt32(f, 40);
-        a.Chars = Encoding.Unicode.GetString(f, 44, nchars * 2);
-        int start = 44 + nchars * 2;
+        int npal = u16(34);
+        a.Frames = (int)BitConverter.ToUInt32(f, 36);
+        a.Chars = Encoding.Unicode.GetString(f, 40, nchars * 2);
+        int pp = 40 + nchars * 2;
+        a.Palette = new Color[npal];
+        for (int i = 0; i < npal; i++) a.Palette[i] = Color.FromArgb(f[pp + 3 * i], f[pp + 3 * i + 1], f[pp + 3 * i + 2]);
+        int start = pp + 3 * npal;
         using (var ds = new DeflateStream(new MemoryStream(f, start, f.Length - start), CompressionMode.Decompress))
         using (var ms = new MemoryStream())
         {
@@ -153,13 +160,17 @@ class Layer : NativeWindow
 {
     readonly Wall wall;
     public readonly Rectangle Rect; // monitor pixels
-    readonly int[] rowMin, rowMax;  // dirty cell span per text row
+    // dirty tracking in small tiles of cells, so a moon far from its planet doesn't drag a long strip
+    // of empty space into every repaint
+    const int TW = 6, TH = 2;
+    readonly int tcols, trows;
+    readonly bool[] tile;
 
     public Layer(Wall w, Rectangle rect, IntPtr parent, Point origin)
     {
         wall = w; Rect = rect;
-        rowMin = new int[w.A.Rows]; rowMax = new int[w.A.Rows];
-        Clear();
+        tcols = (w.A.Cols + TW - 1) / TW; trows = (w.A.Rows + TH - 1) / TH;
+        tile = new bool[tcols * trows];
         var cp = new CreateParams();
         cp.Caption = "AsciiWallpaper";
         cp.Style = 0x40000000 | 0x10000000 | 0x04000000;  // WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS
@@ -175,39 +186,36 @@ class Layer : NativeWindow
 
     public void Mark(int row, int col)
     {
-        if (col < rowMin[row]) rowMin[row] = col;
-        if (col > rowMax[row]) rowMax[row] = col;
+        tile[(row / TH) * tcols + col / TW] = true;
         Dirty = true;
     }
 
-    void Clear()
-    {
-        for (int r = 0; r < rowMin.Length; r++) { rowMin[r] = int.MaxValue; rowMax[r] = -1; }
-        Dirty = false;
-    }
-
-    /// Invalidate runs of consecutive dirty rows as one rectangle each; Windows paints them in one WM_PAINT.
+    /// Invalidate each run of dirty tiles along a tile row as one rectangle; Windows paints them in one WM_PAINT.
+    /// (Measured: about as cheap as row strips, and far cheaper than one bounding box, since repaint cost
+    /// follows the painted area.)
     public void Flush()
     {
         var A = wall.A;
-        for (int r = 0; r < A.Rows; r++)
+        for (int tr = 0; tr < trows; tr++)
         {
-            if (rowMax[r] < 0) continue;
-            int r2 = r, lo = rowMin[r], hi = rowMax[r];
-            while (r2 + 1 < A.Rows && rowMax[r2 + 1] >= 0)
+            int baseI = tr * tcols;
+            for (int tc = 0; tc < tcols; tc++)
             {
-                r2++;
-                lo = Math.Min(lo, rowMin[r2]); hi = Math.Max(hi, rowMax[r2]);
+                if (!tile[baseI + tc]) continue;
+                int tc2 = tc;
+                while (tc2 + 1 < tcols && tile[baseI + tc2 + 1]) tc2++;
+                var rc = new N.RECT
+                {
+                    L = wall.OffX + tc * TW * A.CW - Rect.X, T = wall.OffY + tr * TH * A.CH - Rect.Y,
+                    R = wall.OffX + Math.Min((tc2 + 1) * TW, A.Cols) * A.CW - Rect.X,
+                    B = wall.OffY + Math.Min((tr + 1) * TH, A.Rows) * A.CH - Rect.Y
+                };
+                N.InvalidateRect(Handle, ref rc, false);
+                for (int k = tc; k <= tc2; k++) tile[baseI + k] = false;
+                tc = tc2;
             }
-            var rc = new N.RECT
-            {
-                L = wall.OffX + lo * A.CW - Rect.X, T = wall.OffY + r * A.CH - Rect.Y,
-                R = wall.OffX + (hi + 1) * A.CW - Rect.X, B = wall.OffY + (r2 + 1) * A.CH - Rect.Y
-            };
-            N.InvalidateRect(Handle, ref rc, false);
-            r = r2;
         }
-        Clear();
+        Dirty = false;
     }
 
     protected override void WndProc(ref Message m)
@@ -234,6 +242,7 @@ class Wall : IDisposable
     public readonly Anim A;
     public readonly Rectangle Mon;
     public readonly int OffX, OffY;
+    public readonly Rectangle FastArea;  // where the planet, rings and moons are, in screen pixels
     public bool Playing;
     public double Speed = 1.0;
     public IntPtr BackDC;
@@ -275,6 +284,7 @@ class Wall : IDisposable
         box.Intersect(new Rectangle(0, 0, mon.Width, mon.Height));
         sky = new Layer(this, new Rectangle(0, 0, mon.Width, mon.Height), worker, origin);
         globe = new Layer(this, box, worker, origin);  // created last, so it sits on top
+        FastArea = new Rectangle(mon.X + box.X, mon.Y + box.Y, box.Width, box.Height);
     }
 
     /// Still attached to the desktop? (Explorer can tear the wallpaper layer down, e.g. on a wallpaper change)
@@ -294,38 +304,43 @@ class Wall : IDisposable
         IntPtr screen = N.GetDC(IntPtr.Zero);
         atlasDC = N.CreateCompatibleDC(screen);
         N.ReleaseDC(IntPtr.Zero, screen);
-        var bi = new N.BITMAPINFOHEADER { biWidth = atlasW, biHeight = -16 * A.CH, biPlanes = 1, biBitCount = 32 };
+        int npal = A.Palette.Length, atlasH = npal * 16 * A.CH;  // one row of glyphs per (color, gray level)
+        var bi = new N.BITMAPINFOHEADER { biWidth = atlasW, biHeight = -atlasH, biPlanes = 1, biBitCount = 32 };
         bi.biSize = Marshal.SizeOf(bi);
         atlasBmp = N.CreateDIBSection(atlasDC, ref bi, 0, out atlasBits, IntPtr.Zero, 0);
         atlasOldBmp = N.SelectObject(atlasDC, atlasBmp);
-        N.PatBlt(atlasDC, 0, 0, atlasW, 16 * A.CH, N.BLACKNESS);
+        N.PatBlt(atlasDC, 0, 0, atlasW, atlasH, N.BLACKNESS);
         // Consolas at the same pixel size the frames were laid out with; grayscale anti-aliasing
         font = N.CreateFont(-A.FontPx, 0, 0, 0, 400, 0, 0, 0, 1, 4, 0, 4, 0x31, "Consolas");
         atlasOldFont = N.SelectObject(atlasDC, font);
         N.SetBkMode(atlasDC, 1);      // transparent
         N.SetTextAlign(atlasDC, 24);  // TA_BASELINE: match the renderer's baseline exactly
-        for (int g = 1; g < 16; g++)
-        {
-            Color t = color ? A.Tint : Color.White;
-            uint rr = (uint)Math.Round(t.R * g / 15.0), gg = (uint)Math.Round(t.G * g / 15.0), bb = (uint)Math.Round(t.B * g / 15.0);
-            N.SetTextColor(atlasDC, rr | (gg << 8) | (bb << 16));
-            for (int c = 1; c < n; c++)
+        for (int p = 0; p < npal; p++)
+            for (int g = 1; g < 16; g++)
             {
-                var rc = new N.RECT { L = c * A.CW, T = g * A.CH, R = (c + 1) * A.CW, B = (g + 1) * A.CH };
-                N.ExtTextOut(atlasDC, rc.L, rc.T + A.Baseline, 4 /*ETO_CLIPPED*/, ref rc, A.Chars[c].ToString(), 1, IntPtr.Zero);
+                Color t = color ? A.Palette[p] : Color.FromArgb(236, 239, 246);
+                uint rr = (uint)Math.Round(t.R * g / 15.0), gg = (uint)Math.Round(t.G * g / 15.0), bb = (uint)Math.Round(t.B * g / 15.0);
+                N.SetTextColor(atlasDC, rr | (gg << 8) | (bb << 16));
+                int row = p * 16 + g;
+                for (int c = 1; c < n; c++)
+                {
+                    var rc = new N.RECT { L = c * A.CW, T = row * A.CH, R = (c + 1) * A.CW, B = (row + 1) * A.CH };
+                    N.ExtTextOut(atlasDC, rc.L, rc.T + A.Baseline, 4 /*ETO_CLIPPED*/, ref rc, A.Chars[c].ToString(), 1, IntPtr.Zero);
+                }
             }
-        }
         N.GdiFlush();
     }
 
-    /// Copy one glyph tile (char cc[i], gray cg[i]) from the atlas into the back buffer: plain memory copy.
+    /// Copy one glyph tile (char cc[i], color byte cg[i] = palette << 4 | level) from the atlas into the
+    /// back buffer: plain memory copy. The atlas rows are laid out so the color byte is the row index.
     unsafe void Blit(int i)
     {
         int x = OffX + (i % A.Cols) * A.CW, y = OffY + (i / A.Cols) * A.CH;
         if (x < 0 || y < 0 || x + A.CW > Mon.Width || y + A.CH > Mon.Height) return;
-        int* src = (int*)atlasBits + (cg[i] * A.CH) * atlasW + cc[i] * A.CW;
+        int glyphRow = cg[i] < A.Palette.Length * 16 ? cg[i] : 0;
+        int* src = (int*)atlasBits + (glyphRow * A.CH) * atlasW + cc[i] * A.CW;
         int* dst = (int*)backBits + y * Mon.Width + x;
-        for (int row = 0; row < A.CH; row++, src += atlasW, dst += Mon.Width)
+        for (int py = 0; py < A.CH; py++, src += atlasW, dst += Mon.Width)
             for (int k = 0; k < A.CW; k++) dst[k] = src[k];
     }
 
@@ -428,7 +443,7 @@ class App : ApplicationContext
 
     // settings (wallpaper.ini)
     readonly Dictionary<string, string> assign = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // DISPLAYn -> body
-    string mode = "focus";
+    string mode = "hidden";
     bool colors = true;
     double speed = 1.0;
     bool manualPause;
@@ -440,7 +455,7 @@ class App : ApplicationContext
         {
             foreach (var w in walls)
                 if (!w.Alive) { if (!rebuild.Enabled) rebuild.Start(); return; }
-            if (mode == "maximized") Evaluate();
+            if (mode == "maximized" || mode == "hidden") Evaluate();
         };
         rebuild.Interval = 2500;
         rebuild.Tick += delegate { rebuild.Stop(); Build(); };
@@ -454,7 +469,8 @@ class App : ApplicationContext
         tray.Visible = true;
 
         onForeground = delegate { Evaluate(); };
-        hook = N.SetWinEventHook(3, 3, IntPtr.Zero, onForeground, 0, 0, 0); // EVENT_SYSTEM_FOREGROUND, out-of-context
+        // foreground changes, window move/resize ends, minimize/restore (EVENT_SYSTEM_FOREGROUND .. MINIMIZEEND)
+        hook = N.SetWinEventHook(0x03, 0x17, IntPtr.Zero, onForeground, 0, 0, 0);
         listener = new Listener(delegate { rebuild.Stop(); rebuild.Start(); });
 
         foreach (var name in new[] { "wallpaper32", "wallpaper64" })
@@ -521,8 +537,9 @@ class App : ApplicationContext
         sb.AppendLine("# The player picks the <body>_<W>x<H>.asciiloop file closest to that monitor's resolution.");
         foreach (var kv in assign) sb.AppendLine(kv.Key + " = " + kv.Value);
         sb.AppendLine();
-        sb.AppendLine("# When to pause (paused = zero CPU): focus = whenever another app is focused,");
-        sb.AppendLine("# maximized = only while a maximized/fullscreen window covers that monitor, never = always animate");
+        sb.AppendLine("# When to pause (paused = zero CPU): hidden = only when windows completely cover the planet,");
+        sb.AppendLine("# maximized = while a maximized/fullscreen window covers that monitor, focus = whenever another app");
+        sb.AppendLine("# is focused, never = always animate");
         sb.AppendLine("pause = " + mode);
         sb.AppendLine("colors = " + (colors ? "on" : "off"));
         sb.AppendLine("speed = " + speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -575,8 +592,8 @@ class App : ApplicationContext
             string id = Id(screen), current;
             assign.TryGetValue(id, out current);
             string num = id.StartsWith("DISPLAY", StringComparison.OrdinalIgnoreCase) ? id.Substring(7) : id;
-            string label = "Monitor " + num + "  Â·  " + screen.Bounds.Width + "Ã—" + screen.Bounds.Height + (screen.Primary ? "  (main)" : "") +
-                           (string.IsNullOrEmpty(current) || current == "none" ? "" : "  â€”  " + Title(current));
+            string label = "Monitor " + num + "  Ã‚Â·  " + screen.Bounds.Width + "Ãƒâ€”" + screen.Bounds.Height + (screen.Primary ? "  (main)" : "") +
+                           (string.IsNullOrEmpty(current) || current == "none" ? "" : "  Ã¢â‚¬â€  " + Title(current));
             var sub = new ToolStripMenuItem(label);
             foreach (var body in avail.Keys)
             {
@@ -599,7 +616,7 @@ class App : ApplicationContext
         menu.Items.Add(colorItem);
 
         var speedMenu = new ToolStripMenuItem("Spin speed");
-        foreach (var opt in new[] { Tuple.Create("Slow  (Â½Ã—)", 0.5), Tuple.Create("Normal", 1.0), Tuple.Create("Fast  (2Ã—)", 2.0), Tuple.Create("Ludicrous  (4Ã—)", 4.0) })
+        foreach (var opt in new[] { Tuple.Create("Slow  (Ã‚Â½Ãƒâ€”)", 0.5), Tuple.Create("Normal", 1.0), Tuple.Create("Fast  (2Ãƒâ€”)", 2.0), Tuple.Create("Ludicrous  (4Ãƒâ€”)", 4.0) })
         {
             double v = opt.Item2;
             var it = new ToolStripMenuItem(opt.Item1, null, delegate { speed = v; foreach (var w in walls) w.Speed = v; SaveConfig(); });
@@ -609,15 +626,16 @@ class App : ApplicationContext
         menu.Items.Add(speedMenu);
 
         var pauseMenu = new ToolStripMenuItem("Pause when");
-        foreach (var opt in new[] { Tuple.Create("Another app is focused", "focus"),
+        foreach (var opt in new[] { Tuple.Create("Windows completely cover it (recommended)", "hidden"),
                                     Tuple.Create("A window is maximized or fullscreen", "maximized"),
+                                    Tuple.Create("Another app is focused", "focus"),
                                     Tuple.Create("Never (always animate)", "never") })
         {
             string v = opt.Item2;
             var it = new ToolStripMenuItem(opt.Item1, null, delegate
             {
                 mode = v; SaveConfig();
-                poll.Interval = mode == "maximized" ? 1000 : 5000;
+                poll.Interval = mode == "hidden" ? 600 : mode == "maximized" ? 1000 : 5000;
                 Evaluate();
             });
             it.Checked = mode == v;
@@ -707,11 +725,11 @@ class App : ApplicationContext
             }
         }
         foreach (var k in new List<string>(cache.Keys)) if (!used.Contains(k)) cache.Remove(k); // free what isn't shown
-        string tip = "ASCII Wallpaper" + (showing.Count > 0 ? ": " + string.Join(" Â· ", showing) : "");
+        string tip = "ASCII Wallpaper" + (showing.Count > 0 ? ": " + string.Join(" Ã‚Â· ", showing) : "");
         tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         tick.Interval = Math.Max(10, 1000 / Math.Min(fps, 60));
         // maximized mode re-checks window coverage every second; otherwise just a cheap health check every 5 s
-        poll.Interval = mode == "maximized" ? 1000 : 5000;
+        poll.Interval = mode == "hidden" ? 600 : mode == "maximized" ? 1000 : 5000;
         poll.Enabled = true;
         Evaluate();
     }
@@ -728,35 +746,68 @@ class App : ApplicationContext
         return pid == myPid || ShellClasses.Contains(N.ClassOf(fg));
     }
 
-    bool Covered(Rectangle mon)
+    /// Ordinary, opaque app windows that are on screen, with their visible frame (no invisible resize borders).
+    List<Tuple<IntPtr, Rectangle>> AppWindows()
     {
-        bool covered = false;
+        var list = new List<Tuple<IntPtr, Rectangle>>();
         N.EnumWindows(delegate (IntPtr h, IntPtr l)
         {
             if (!N.IsWindowVisible(h) || N.IsIconic(h)) return true;
             int cloaked;
             if (N.DwmGetWindowAttribute(h, 14 /*DWMWA_CLOAKED*/, out cloaked, 4) == 0 && cloaked != 0) return true;
+            int ex = N.GetWindowLong(h, -20 /*GWL_EXSTYLE*/);
+            if ((ex & 0x20) != 0 || (ex & 0x80) != 0) return true;  // click-through overlays, tool windows
             uint pid;
             N.GetWindowThreadProcessId(h, out pid);
             if (pid == myPid || ShellClasses.Contains(N.ClassOf(h))) return true;
             N.RECT r;
-            N.GetWindowRect(h, out r);
-            var rect = Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
-            var c = new Point(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
-            if (mon.Contains(c) && (N.IsZoomed(h) || rect.Contains(mon))) { covered = true; return false; }
+            if (N.DwmGetWindowAttribute(h, 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/, out r, 16) != 0) N.GetWindowRect(h, out r);
+            if (r.R - r.L < 8 || r.B - r.T < 8) return true;
+            list.Add(Tuple.Create(h, Rectangle.FromLTRB(r.L, r.T, r.R, r.B)));
             return true;
         }, IntPtr.Zero);
-        return covered;
+        return list;
+    }
+
+    /// A maximized or fullscreen window covers this monitor.
+    static bool Covered(Rectangle mon, List<Tuple<IntPtr, Rectangle>> wins)
+    {
+        foreach (var w in wins)
+        {
+            var c = new Point(w.Item2.Left + w.Item2.Width / 2, w.Item2.Top + w.Item2.Height / 2);
+            if (mon.Contains(c) && (N.IsZoomed(w.Item1) || w.Item2.Contains(Rectangle.Inflate(mon, -2, -2)))) return true;
+        }
+        return false;
+    }
+
+    /// Every pixel of this area is under some window, so nothing of the planet can be seen.
+    static bool Hidden(Rectangle area, List<Tuple<IntPtr, Rectangle>> wins)
+    {
+        IntPtr rgn = N.CreateRectRgn(area.Left, area.Top, area.Right, area.Bottom);
+        bool hidden = false;
+        foreach (var w in wins)
+        {
+            if (!w.Item2.IntersectsWith(area)) continue;
+            IntPtr wr = N.CreateRectRgn(w.Item2.Left, w.Item2.Top, w.Item2.Right, w.Item2.Bottom);
+            int res = N.CombineRgn(rgn, rgn, wr, 4 /*RGN_DIFF*/);
+            N.DeleteObject(wr);
+            if (res == 1 /*NULLREGION*/) { hidden = true; break; }
+        }
+        N.DeleteObject(rgn);
+        return hidden;
     }
 
     void Evaluate()
     {
         long now = clock.ElapsedMilliseconds;
         bool focus = mode == "focus" && DesktopFocused();
+        var wins = (mode == "maximized" || mode == "hidden") && walls.Count > 0 ? AppWindows() : null;
         bool any = false;
         foreach (var w in walls)
         {
-            bool play = !manualPause && (mode == "never" || focus || (mode == "maximized" && !Covered(w.Mon)));
+            bool play = !manualPause && (mode == "never" || focus ||
+                        (mode == "maximized" && !Covered(w.Mon, wins)) ||
+                        (mode == "hidden" && !Hidden(w.FastArea, wins)));
             w.SetPlaying(play, now);
             any |= play;
         }

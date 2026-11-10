@@ -28,22 +28,78 @@ ids = lambda s: np.array([CI[c] for c in s])
 LAND_IDX, ICE_IDX, OCEAN_IDX, CLOUD_IDX, ROCK_IDX, SUN_IDX, CORONA_IDX = map(ids, (LAND, ICE, OCEAN, CLOUD, ROCK, SUN, CORONA))
 GRAY_LEVELS = 16
 
-# size = disc diameter as a fraction of screen height; tilt = viewer latitude; roll = axis tilt on screen
+# size = disc diameter as a fraction of screen height; tilt = viewer latitude; roll = axis tilt on screen;
+# period = loop length in seconds; spins = rotations per loop
 BODIES = {
-    "sun":     dict(size=0.50, tilt=7,  roll=-7,  period=90, tint=(255, 196, 96),  rim=False, seed=31),
-    "mercury": dict(size=0.34, tilt=5,  roll=0,   period=60, tint=(205, 195, 185), seed=37),
-    "venus":   dict(size=0.40, tilt=6,  roll=-3,  period=80, tint=(245, 225, 175), retro=True, halo=True, seed=41),
-    "earth":   dict(size=0.38, tilt=18, roll=-20, period=40, tint=(255, 255, 255), halo=True, lon0=-20, seed=11),
-    "moon":    dict(size=0.46, tilt=8,  roll=0,   period=60, tint=(255, 255, 255), seed=23),
-    "mars":    dict(size=0.40, tilt=20, roll=-25, period=45, tint=(255, 150, 100), seed=43),
-    "jupiter": dict(size=0.52, tilt=4,  roll=-3,  period=30, tint=(240, 205, 165), seed=47),
-    "saturn":  dict(size=0.34, tilt=22, roll=-12, period=35, tint=(240, 215, 160), rings="saturn", seed=53),
-    "uranus":  dict(size=0.34, tilt=45, roll=-80, period=50, tint=(160, 235, 240), rings="uranus", seed=59),
-    "neptune": dict(size=0.42, tilt=10, roll=-28, period=40, tint=(120, 160, 255), halo=True, seed=61),
-    "pluto":   dict(size=0.34, tilt=15, roll=-55, period=60, tint=(235, 210, 185), retro=True, seed=67),
+    "sun":     dict(size=0.46, tilt=7,  roll=-7,  period=90, rim=False, seed=31),
+    "mercury": dict(size=0.34, tilt=5,  roll=0,   period=60, seed=37, glare=True),
+    "venus":   dict(size=0.40, tilt=6,  roll=-3,  period=80, retro=True, halo=True, seed=41),
+    "earth":   dict(size=0.38, tilt=18, roll=-20, period=80, spins=2, halo=True, lon0=-20, seed=11),
+    "moon":    dict(size=0.46, tilt=8,  roll=0,   period=60, seed=23, distant_earth=True),
+    "mars":    dict(size=0.40, tilt=20, roll=-25, period=45, seed=43),
+    "jupiter": dict(size=0.50, tilt=4,  roll=-3,  period=60, spins=2, seed=47),
+    "saturn":  dict(size=0.32, tilt=22, roll=-12, period=70, spins=2, rings="saturn", seed=53),
+    "uranus":  dict(size=0.28, tilt=45, roll=-80, period=60, rings="uranus", seed=59),
+    "neptune": dict(size=0.40, tilt=10, roll=-28, period=40, halo=True, rings="neptune", seed=61),
+    "pluto":   dict(size=0.30, tilt=15, roll=-55, period=60, retro=True, seed=67),
 }
 SIDE_LIGHT = (-0.62, 0.22, 0.75)  # sunlight from the front-left: a gibbous phase with a soft terminator
 
+# Colors: every cell has a gray level (0-15) and one of up to 16 palette colors. "main" is the body's
+# own color; the first three are shared by the star field.
+COMMON_PAL = [("white", (236, 239, 246)), ("starblue", (165, 195, 255)), ("stargold", (255, 222, 165))]
+BODY_PAL = {
+    "sun":     [("main", (255, 200, 90)), ("core", (255, 247, 220)), ("mid", (255, 208, 100)), ("limb", (245, 135, 45)),
+                ("spot", (140, 55, 25)), ("corona", (255, 222, 160)), ("prom", (255, 95, 70))],
+    "mercury": [("main", (205, 195, 185)), ("dark", (158, 148, 140)), ("bright", (248, 244, 236)),
+                ("glare", (255, 205, 125)), ("glarecore", (255, 246, 215))],
+    "venus":   [("main", (245, 225, 175)), ("dark", (205, 168, 112)), ("bright", (255, 246, 220)), ("halo", (255, 228, 165))],
+    "earth":   [("main", (110, 155, 230)), ("sea", (70, 125, 220)), ("green", (100, 180, 95)), ("forest", (60, 145, 75)),
+                ("desert", (220, 185, 118)), ("tundra", (160, 172, 140)), ("ice", (228, 240, 255)), ("cloud", (242, 246, 252)),
+                ("halo", (120, 178, 255)), ("moonbody", (205, 205, 210))],
+    "moon":    [("main", (226, 223, 216)), ("mare", (158, 164, 182)), ("bright", (252, 252, 246)),
+                ("sea", (70, 125, 220)), ("green", (100, 180, 95)), ("cloud", (242, 246, 252))],
+    "mars":    [("main", (240, 135, 85)), ("dark", (165, 82, 52)), ("ice", (242, 244, 255)), ("bright", (250, 180, 125)),
+                ("moonbody", (170, 150, 135))],
+    "jupiter": [("main", (238, 222, 190)), ("belt", (196, 132, 82)), ("zone", (252, 243, 220)), ("red", (232, 102, 68)),
+                ("pole", (172, 166, 172)), ("io", (242, 220, 105)), ("europa", (236, 226, 206)), ("ganymede", (176, 165, 150)),
+                ("callisto", (130, 120, 110))],
+    "saturn":  [("main", (240, 215, 160)), ("belt", (205, 168, 108)), ("ring", (228, 208, 168)), ("ringdark", (150, 140, 120)),
+                ("titan", (238, 170, 82)), ("moonbody", (215, 210, 200))],
+    "uranus":  [("main", (160, 235, 240)), ("bright", (218, 252, 252)), ("ring", (150, 172, 178)), ("moonbody", (186, 180, 175))],
+    "neptune": [("main", (100, 140, 255)), ("dark", (38, 58, 172)), ("ring", (130, 140, 172)), ("triton", (232, 205, 200)),
+                ("halo", (120, 160, 255))],
+    "pluto":   [("main", (225, 200, 170)), ("heart", (252, 242, 228)), ("dark", (150, 78, 52)), ("charon", (186, 181, 176))],
+}
+
+# Moons, spacecraft and transits. orbit/size in planet radii; k = orbits per loop (negative = retrograde);
+# phase = starting position (0-1); incl = orbit tilt (deg); craft = blinking spacecraft dot; alb 0 = silhouette.
+MOONS = {
+    "sun":     [dict(orbit=1.75, size=0.035, k=1, phase=0.02, incl=11, pal="spot", alb=0.0)],  # a planet in transit
+    "mercury": [dict(orbit=1.35, size=0, k=2, phase=0.2, incl=60, pal="white", craft=True)],
+    "venus":   [dict(orbit=1.45, size=0, k=2, phase=0.7, incl=10, pal="white", craft=True)],
+    "earth":   [dict(orbit=3.0, size=0.15, k=1, phase=0.62, incl=6, pal="moonbody", alb=0.85),
+                dict(orbit=1.10, size=0, k=6, phase=0.1, incl=51, pal="white", craft=True)],
+    "moon":    [dict(orbit=1.12, size=0, k=3, phase=0.4, incl=85, pal="white", craft=True)],
+    "mars":    [dict(orbit=1.6, size=0.03, k=6, phase=0.1, incl=1, pal="moonbody", alb=0.6),
+                dict(orbit=2.5, size=0.02, k=2, phase=0.55, incl=2, pal="moonbody", alb=0.65)],
+    "jupiter": [dict(orbit=1.6, size=0.05, k=4, phase=0.0, pal="io", alb=0.95),
+                dict(orbit=2.05, size=0.045, k=2, phase=0.3, pal="europa", alb=0.95),
+                dict(orbit=2.65, size=0.075, k=1, phase=0.62, pal="ganymede", alb=0.8),
+                dict(orbit=3.3, size=0.07, k=1, phase=0.1, pal="callisto", alb=0.6)],
+    "saturn":  [dict(orbit=4.0, size=0.075, k=1, phase=0.15, incl=0.3, pal="titan", alb=0.9),
+                dict(orbit=3.1, size=0.04, k=2, phase=0.5, pal="moonbody", alb=0.9),
+                dict(orbit=2.75, size=0.035, k=3, phase=0.8, pal="moonbody", alb=0.9),
+                dict(orbit=2.5, size=0.032, k=4, phase=0.35, pal="moonbody", alb=0.9),
+                dict(orbit=4.7, size=0.04, k=1, phase=0.65, incl=15, pal="moonbody", alb=0.6)],
+    "uranus":  [dict(orbit=2.25, size=0.03, k=4, phase=0.1, pal="moonbody", alb=0.8),
+                dict(orbit=2.5, size=0.04, k=3, phase=0.45, pal="moonbody", alb=0.85),
+                dict(orbit=2.75, size=0.04, k=2, phase=0.75, pal="moonbody", alb=0.6),
+                dict(orbit=3.05, size=0.05, k=1, phase=0.3, pal="moonbody", alb=0.8),
+                dict(orbit=3.35, size=0.05, k=1, phase=0.85, pal="moonbody", alb=0.7)],
+    "neptune": [dict(orbit=2.9, size=0.08, k=-1, phase=0.2, incl=23, pal="triton", alb=0.9)],
+    "pluto":   [dict(orbit=2.7, size=0.5, k=1, phase=0.25, pal="charon", alb=0.7)],
+}
 
 # ---------------------------------------------------------------- helpers
 def unit(lat, lon):
@@ -255,6 +311,7 @@ RINGS = {  # (inner, outer, density) in planet radii
                (2.21, 2.225, 0.05), (2.225, 2.27, 0.55)],
     "uranus": [(1.64, 1.655, 0.6), (1.70, 1.712, 0.6), (1.75, 1.762, 0.6), (1.84, 1.855, 0.7),
                (1.96, 2.0, 0.95)],
+    "neptune": [(1.69, 1.71, 0.3), (2.53, 2.56, 0.45)],  # faint Galle and Adams rings
 }
 
 
@@ -265,6 +322,20 @@ def ring_density(rr, kind):
     if kind == "saturn":
         d *= 1 + 0.08 * np.sin(rr * 70)  # ringlets
     return d
+
+
+# special colors for individual gas-giant spots (by index in GAS[...]["spots"])
+SPOT_PAL = {"jupiter": {0: "red", 4: "belt"}, "neptune": {0: "dark", 1: "white", 2: "white", 3: "dark"}}
+# palette by brightness for gas giants: (below, name) / (above, name)
+GAS_PAL = {"jupiter": [("<", 0.6, "belt"), (">", 0.9, "zone")], "saturn": [("<", 0.75, "belt")],
+           "uranus": [(">", 0.84, "bright")], "neptune": [("<", 0.42, "dark"), (">", 0.9, "white")],
+           "venus": [("<", 0.74, "dark"), (">", 0.9, "bright")]}
+# palette by albedo for rocky bodies
+ROCK_PAL = {"moon": [("<", 0.5, "mare"), (">", 0.97, "bright")], "mercury": [("<", 0.62, "dark"), (">", 0.97, "bright")],
+            "mars": [(">", 0.95, "ice"), ("<", 0.5, "dark"), (">", 0.8, "bright")],
+            "pluto": [(">", 0.85, "heart"), ("<", 0.35, "dark")]}
+DESERTS = [(15, 32, -17, 35), (15, 32, 35, 58), (24, 36, 58, 75), (36, 47, 75, 112), (-32, -19, 115, 145),
+           (-28, -17, 12, 26), (-45, -18, -75, -66), (23, 38, -118, -103)]  # lat0, lat1, lon0, lon1
 
 
 # ---------------------------------------------------------------- renderer
@@ -281,6 +352,15 @@ class Renderer:
             im = Image.new("L", (a.cw, a.ch), 0)
             ImageDraw.Draw(im).text((0, 0), c, fill=255, font=font)
             a.atlas[i] = np.asarray(im, np.float32) / 255
+
+        # palette
+        a.pal_names, a.pal_rgb = [], []
+        for name, rgb in COMMON_PAL + BODY_PAL[kind]:
+            if name not in a.pal_names:
+                a.pal_names.append(name); a.pal_rgb.append(rgb)
+        assert len(a.pal_names) <= 16
+        a.PI = {n: i for i, n in enumerate(a.pal_names)}
+        a.main = a.PI["main"]
 
         # full-screen character grid, body in the middle
         a.cols, a.rows = W // a.cw, H // a.ch
@@ -300,12 +380,14 @@ class Renderer:
         sector = ((np.degrees(th) % 360 + 22.5) // 45).astype(int) % 8
         a.rim_idx = ids(")/_\\(/-\\")[sector]  # right, top-right, top, top-left, left, ...
         a.x, a.y, a.r, a.th = x, y, r, th
+        a.zplan = np.where(r < 1, np.sqrt(np.clip(1 - r ** 2, 0, 1)), -99.0)
         a.xs, a.ys = x[a.inn], y[a.inn]
         a.zs = np.sqrt(np.clip(1 - a.xs ** 2 - a.ys ** 2, 0, 1))
 
         a.view_lat, a.roll = np.radians(spec["tilt"]), np.radians(spec["roll"])
         a.lon0 = np.radians(spec.get("lon0", 0))
         a.dir = 1 if spec.get("retro") else -1  # prograde: surface moves left -> right
+        a.spins = spec.get("spins", 1)
         L = np.array([-0.45, 0.35, 0.82]) if kind == "earth" else np.array(SIDE_LIGHT)
         a.L = L / np.linalg.norm(L)
         rng = np.random.default_rng(spec["seed"])
@@ -315,6 +397,7 @@ class Renderer:
             a.land = earth_texture()
             a.clouds = Waves(5, octaves=4, base=3.0, per=7, loop=True)
             a.tex = Waves(9, octaves=3, base=8.0)
+            a.dry = Waves(13, octaves=3, base=5.0)
         elif kind in ("moon", "mercury", "mars", "pluto"):
             a.albedo, a.ge, a.gn = {"moon": moon_surface, "mercury": mercury_surface,
                                     "mars": mars_surface, "pluto": pluto_surface}[kind]()
@@ -329,15 +412,17 @@ class Renderer:
             a.gran = Waves(seed, octaves=2, base=28.0, per=8, loop=True)
             a.flick = Waves(seed + 1, octaves=2, base=3.0, per=5, loop=True)
 
-        # body axis in view space (for rings): body = M @ view, so view-space pole = M[1, :]
-        M = np.stack([a.to_body(e, 0.0) for e in np.eye(3)], 1)
-        a.pole = M[1, :]
+        # body frame (without spin) <-> view: body = M @ view, view = M.T @ body
+        a.M = np.stack([a.to_body(e, 0.0) for e in np.eye(3)], 1)
+        a.pole = a.M[1, :]
         rx, ry = x[a.rim], y[a.rim]
         a.rim_nl = np.clip(np.stack([rx, ry, np.zeros_like(rx)], -1) / np.maximum(r[a.rim], 1e-6)[:, None] @ a.L, 0, 1)
 
         footprint = r <= 1.3
         # ---- rings: static in view space (axisymmetric texture, fixed sunlight), so precompute everything
         a.ring_back = a.ring_front = None
+        a.ring_any = np.zeros(r.shape, bool)
+        a.ring_z = np.full(r.shape, -99.0)
         a.ring_shadow = np.ones(a.xs.shape)
         if spec.get("rings"):
             kindr = spec["rings"]
@@ -365,6 +450,9 @@ class Renderer:
             a.ring_back = (~disk) & (b > 0.05)
             a.ring_front = disk & (front_w > 0.2)
             a.ring_b = b
+            a.ring_pal = np.where(cov > 0.3, a.PI.get("ring", a.main), a.PI.get("ringdark", a.PI.get("ring", a.main)))
+            a.ring_any = a.ring_back | a.ring_front
+            a.ring_z = np.where(a.ring_any, -(n[0] * x + n[1] * y) / n[2], -99.0)
             footprint |= cov > 0
             # ring shadow falling on the planet
             s = np.stack([a.xs, a.ys, a.zs], -1)
@@ -372,7 +460,7 @@ class Renderer:
             q = s + tt[:, None] * a.L
             a.ring_shadow = np.where(tt > 0, 1 - 0.7 * ring_density(np.linalg.norm(q, axis=-1), kindr), 1.0)
 
-        # ---- glow outside the disc: earth-like atmosphere halo, or the Sun's corona
+        # ---- glow outside the disc: an atmosphere halo, or the Sun's corona
         a.halo = None
         if spec.get("halo"):
             ring = (d >= half) & (d < half + 1.15 * np.hypot(np.cos(th) * a.cw, np.sin(th) * a.ch))
@@ -381,27 +469,61 @@ class Renderer:
                 ring &= ~a.ring_back
             a.halo = ring
             nl = np.clip(np.cos(th) * a.L[0] + np.sin(th) * a.L[1], 0, 1)
-            a.halo_g = 0.10 + 0.22 * nl[ring]
+            a.halo_g = 0.12 + 0.3 * nl[ring]
         a.corona = None
         if kind == "sun":
-            out = (r >= 1) & (r < 1.75)
+            out = (r >= 1) & (r < 1.95)
             a.corona = out
             thc, h = th[out], r[out] - 1
-            streamer = sum(np.exp(-(angdiff(thc, t0) / w) ** 2) * k for t0, w, k in
-                           [(0.3, 0.22, 1.0), (1.9, 0.3, 0.8), (3.4, 0.25, 0.9), (4.6, 0.35, 0.7), (5.6, 0.18, 0.6)])
-            a.cor_base = np.exp(-h / (0.09 + 0.22 * streamer)) * (0.6 + 0.4 * streamer)
+            c = 0.85 * np.exp(-h / 0.07) + 0.25 * np.exp(-h / 0.22)  # soft glow, brightest at the limb
+            for _ in range(90):                                       # many fine, faint streamer rays
+                t0, w = rng.uniform(-np.pi, np.pi), rng.uniform(0.015, 0.05)
+                Ln, s0 = rng.uniform(0.08, 0.38), rng.uniform(0.06, 0.22)
+                c += s0 * np.exp(-(angdiff(thc, t0) / w) ** 2) * np.exp(-h / Ln)
+            a.cor_base = np.clip(c, 0, 1)
             a.cor_th = thc
-            # prominences: little arcs standing on the limb
-            prom = np.zeros(h.shape)
+            prom = np.zeros(h.shape)                           # prominences: arcs standing on the limb
             for tp, wp, hp in [(0.9, 0.07, 0.12), (2.6, 0.05, 0.08), (4.1, 0.09, 0.14), (5.3, 0.04, 0.07)]:
                 u = angdiff(thc, tp) / wp
                 arc = hp * np.sqrt(np.clip(1 - u ** 2, 0, 1))
                 prom = np.maximum(prom, (np.abs(u) < 1) * np.exp(-((h - arc) / 0.018) ** 2))
             a.prom = prom
-            footprint |= r < 1.75
+            footprint |= r < 1.95
+
+        # ---- static scenery: the Sun's glare near Mercury, a distant Earth above the Moon
+        a.deco = None
+        deco_mask = np.zeros(r.shape, bool)
+        if spec.get("glare"):
+            px = (np.arange(a.cols) + 0.5)[None, :] * a.cw - a.cols * a.cw / 2 + W / 2
+            py = (np.arange(a.rows) + 0.5)[:, None] * a.ch - a.rows * a.ch / 2 + H / 2
+            dd = np.hypot(px - (-0.06 * W), py - (-0.16 * H)) - 0.3 * H   # distance outside the Sun's edge
+            ang = np.arctan2(py + 0.16 * H, px + 0.06 * W)
+            glow = 0.9 * np.exp(-np.maximum(dd, 0) / (0.07 * H)) * (0.8 + 0.2 * np.cos(ang * 23) ** 2)
+            disk = dd < 0
+            dm = (disk | (glow > 0.05)) & (r > 1.25)
+            C = np.where(disk, SUN_IDX[np.clip((0.75 + 0.25 * np.clip(-dd / (0.05 * H), 0, 1)) * (len(SUN) - 0.01), 1, len(SUN) - 1).astype(int)],
+                         CORONA_IDX[np.clip((glow * (len(CORONA) - 1.01)).astype(int), 0, len(CORONA) - 2)])
+            Gv = np.where(disk, 0.95, 0.25 + 0.7 * glow)
+            Pv = np.where(disk, a.PI["glarecore"], a.PI["glare"])
+            a.deco = (dm, C[dm], Gv[dm], Pv[dm])
+            deco_mask = dm
+        if spec.get("distant_earth"):
+            a.deco = a.distant_earth(W, H)
+            deco_mask = a.deco[0]
+
+        # ---- moons & spacecraft
+        a.moons = MOONS.get(kind, [])
+        for m in a.moons:  # make sure the whole orbit lands in the fast-updating box
+            for t in np.linspace(0, 1, 97):
+                c = a.moon_pos(m, t)
+                rad = max(m.get("size", 0), 0.6 * a.ch / a.R) + 0.05
+                footprint |= (np.abs(x - c[0]) < rad + a.cw / a.R) & (np.abs(y - c[1]) < rad + a.ch / a.R)
+        a.moon_noise = Waves(seed + 9, octaves=3, base=4.0)
 
         # ---- star field: static positions, slow twinkle (whole number of cycles per loop)
-        a.sky = (r > 1.18) & ~footprint
+        a.sky = (r > 1.18) & ~(r <= 1.3) & ~deco_mask & ~a.ring_any
+        if a.corona is not None:
+            a.sky &= ~a.corona
         if a.halo is not None:
             a.sky &= ~a.halo
         a.footprint = footprint
@@ -413,6 +535,7 @@ class Renderer:
         a.star_base = np.where(bright, rng.uniform(0.45, 0.85, ns), rng.uniform(0.18, 0.6, ns))
         a.star_k = np.where(rng.random(ns) < 0.12, rng.integers(8, 20, ns), rng.integers(1, 5, ns))
         a.star_ph = rng.uniform(0, 2 * np.pi, ns)
+        a.star_pal = rng.choice([a.PI["white"]] * 15 + [a.PI["starblue"]] * 3 + [a.PI["stargold"]] * 2, ns)
 
         # ---- shooting stars: (start time in loop, duration, start cell, direction, length in cells)
         a.meteors = []
@@ -423,6 +546,7 @@ class Renderer:
             start = (rng.uniform(0.06, 0.28) * a.rows, rng.uniform(0.1, 0.9) * a.cols)
             a.meteors.append((t0, 20 / n_frames, start, ang, rng.uniform(22, 34)))
 
+    # ------------------------------------------------------------ geometry
     def to_body(a, v, spin):
         x, y, z = v[..., 0], v[..., 1], v[..., 2]
         cr, sr = np.cos(a.roll), np.sin(a.roll)          # undo axial roll
@@ -438,13 +562,28 @@ class Renderer:
         p = a.to_body(np.stack([x, y, z], -1), spin)
         return np.arcsin(np.clip(p[..., 1], -1, 1)), np.arctan2(p[..., 0], p[..., 2]), p
 
+    def moon_pos(a, m, t):
+        """View-space position (planet radii) of a moon at loop time t, orbiting in the equatorial plane."""
+        th = 2 * np.pi * (m.get("phase", 0) - a.dir * m["k"] * t)  # k > 0: same sense as the planet's spin
+        p = np.array([np.sin(th), 0.0, np.cos(th)]) * m["orbit"]
+        i = np.radians(m.get("incl", 0))
+        p = np.array([p[0], p[1] * np.cos(i) - p[2] * np.sin(i), p[1] * np.sin(i) + p[2] * np.cos(i)])
+        return a.M.T @ p
+
     def lit(a, p, Lb):
         """Lambert sunlight with a soft terminator."""
         return np.clip(p @ Lb, 0, 1) * np.clip(p @ Lb * 6 + 0.6, 0, 1)
 
+    def palette_by(a, v, rules, default=None):
+        out = np.full(v.shape, a.main if default is None else default)
+        for op, thr, name in rules:
+            out = np.where((v < thr) if op == "<" else (v > thr), a.PI[name], out)
+        return out
+
+    # ------------------------------------------------------------ surfaces per frame
     def sphere(a, t):
-        """char index + gray for every cell inside the disc."""
-        spin = a.lon0 + a.dir * 2 * np.pi * t
+        """char index, gray and palette index for every cell inside the disc."""
+        spin = a.lon0 + a.dir * 2 * np.pi * a.spins * t
         n_view = np.stack([a.xs, a.ys, a.zs], -1)
         lat, lon, p = a.latlon(a.xs, a.ys, spin)
         nl = np.clip(n_view @ a.L, 0, 1)
@@ -453,13 +592,18 @@ class Renderer:
             return a.earth(t, spin, lat, lon, p, nl)
         if k == "sun":
             mu = a.zs
-            I = 0.58 + 0.42 * mu ** 0.5                           # limb darkening (edge stays crisp)
-            I = I * (1 + 0.07 * a.gran(p, t))                     # boiling granulation
+            I = 0.62 + 0.38 * mu ** 0.5                           # limb darkening (edge stays crisp)
+            I = I * (1 + 0.1 * a.gran(p, t))                      # boiling granulation
+            spot = np.zeros(mu.shape, bool)
             for la, lo, ru, rp in SUNSPOTS:
                 dd = np.degrees(np.arccos(np.clip(p @ unit(np.radians(la), np.radians(lo)), -1, 1)))
-                I = np.where(dd < ru, I * 0.22, np.where(dd < rp, I * 0.6, I))
+                I = np.where(dd < ru, I * 0.3, np.where(dd < rp, I * 0.62, I))
+                spot |= dd < rp
             I = np.clip(I, 0, 1)
-            return SUN_IDX[np.clip((I * (len(SUN) - 0.01)).astype(int), 1, len(SUN) - 1)], 0.45 + 0.55 * I
+            pal = np.where(mu > 0.72, a.PI["core"], np.where(mu > 0.35, a.PI["mid"], a.PI["limb"]))
+            pal = np.where(spot, a.PI["spot"], pal)
+            ramp = np.clip((I - 0.3) / 0.75, 0, 1)                # spread the texture over the whole ramp
+            return SUN_IDX[np.clip((ramp * (len(SUN) - 0.01)).astype(int), 1, len(SUN) - 1)], 0.5 + 0.5 * I, pal
         Lb = a.to_body(a.L, spin)
         if k in GAS:
             g = a.gas
@@ -472,22 +616,32 @@ class Renderer:
             if k == "venus":  # dark, swirling Y-shaped cloud features
                 yband = np.exp(-((np.degrees(lat) - 22 * np.cos(lon)) / 10) ** 2) + np.exp(-((np.degrees(lat) + 22 * np.cos(lon)) / 10) ** 2)
                 v -= 0.16 * yband * (0.6 + 0.4 * np.cos(lon)) + 0.05 * a.swirl(p, t)
-            for la, lo_, hh, ww, val, collar in g["spots"]:
+            pal = a.palette_by(v, GAS_PAL.get(k, []))
+            if k == "jupiter":
+                pal = np.where(np.abs(np.degrees(lat)) > 45, a.PI["pole"], pal)
+            for si, (la, lo_, hh, ww, val, collar) in enumerate(g["spots"]):
                 dlat = (np.degrees(lat) - la) / hh
                 dlon = np.degrees(angdiff(lon, np.radians(lo_))) / ww
                 q = np.sqrt(dlat ** 2 + dlon ** 2)
                 m = np.clip((1.15 - q) / 0.3, 0, 1)
                 v = v * (1 - m) + val * m
+                sp = SPOT_PAL.get(k, {}).get(si)
+                if sp:
+                    pal = np.where(m > 0.5, a.PI[sp], pal)
                 if collar:  # bright ring around the Great Red Spot
-                    v = np.where((q > 1.0) & (q < 1.35), np.maximum(v, collar), v)
+                    ring = (q > 1.0) & (q < 1.35)
+                    v = np.where(ring, np.maximum(v, collar), v)
+                    pal = np.where(ring, a.PI.get("zone", a.main), pal)
             if g.get("hexagon"):  # Saturn's north-polar hexagon
                 colat = 90 - np.degrees(lat)
                 ang = (np.degrees(lon) % 60) - 30
                 rh = 12 / np.cos(np.radians(ang))
-                v = np.where((np.abs(colat - rh) < 1.3) & (colat < 16), v * 0.55, v)
+                hexl = (np.abs(colat - rh) < 1.3) & (colat < 16)
+                v = np.where(hexl, v * 0.55, v)
+                pal = np.where(hexl, a.PI["belt"], pal)
             shade = a.lit(p, Lb) * a.ring_shadow
             b = np.clip(v * shade * 1.12 + 0.01 * v, 0, 1)
-            return ROCK_IDX[(b * (len(ROCK) - 0.01)).astype(int)], 0.4 + 0.6 * b
+            return ROCK_IDX[(b * (len(ROCK) - 0.01)).astype(int)], 0.4 + 0.6 * b, pal
         # rocky bodies: albedo + bump-mapped craters
         alb = sample(a.albedo, lat, lon)
         ge, gn = sample(a.ge, lat, lon), sample(a.gn, lat, lon)
@@ -497,7 +651,8 @@ class Renderer:
         nb /= np.linalg.norm(nb, axis=-1, keepdims=True)
         diff = np.clip(nb @ Lb, 0, 1) * np.clip(p @ Lb * 6 + 0.6, 0, 1)
         b = np.clip(alb * diff * 1.1 + 0.012 * alb, 0, 1)  # + faint earthshine
-        return ROCK_IDX[(b * (len(ROCK) - 0.01)).astype(int)], 0.4 + 0.6 * b
+        pal = a.palette_by(alb, ROCK_PAL.get(k, []))
+        return ROCK_IDX[(b * (len(ROCK) - 0.01)).astype(int)], 0.4 + 0.6 * b, pal
 
     def earth(a, t, spin, lat, lon, p, nl):
         cov = 0
@@ -511,27 +666,123 @@ class Renderer:
         v = np.clip(cov * 1.25, 0, 1) * shade * grain
         n = len(LAND) - 1
         land_i = LAND_IDX[np.clip(np.round(v * n), 1, n).astype(int)]
+        # land colors: forest in the tropics, deserts, tundra, ice sheets
+        latd, lond = np.degrees(lat), np.degrees(angdiff(lon, 0))
+        jit = 2.5 * a.dry(p)
+        desert = np.zeros(lat.shape, bool)
+        for la0, la1, lo0, lo1 in DESERTS:
+            desert |= (latd + jit > la0) & (latd + jit < la1) & (lond + jit > lo0) & (lond + jit < lo1)
+        icesheet = (latd < -60) | ((latd > 59) & (lond > -74) & (lond < -11) & (latd + jit > 61))
+        land_pal = np.where(np.abs(latd) < 13, a.PI["forest"], a.PI["green"])
+        land_pal = np.where(np.abs(latd) + jit > 57, a.PI["tundra"], land_pal)
+        land_pal = np.where(desert, a.PI["desert"], land_pal)
+        land_pal = np.where(icesheet, a.PI["ice"], land_pal)
         limb = np.clip((0.55 - a.zs) / 0.55, 0, 1)
         sea_i = OCEAN_IDX[(limb ** 1.5 * (len(OCEAN) - 0.01)).astype(int)]
-        sea_g = np.full(lat.shape, 0.5)
+        sea_g = np.full(lat.shape, 0.55)
+        sea_pal = np.full(lat.shape, a.PI["sea"])
         ice_edge = np.radians(73 + 4 * np.sin(3 * lon + 1) + 2 * np.sin(7 * lon))  # arctic sea ice
         ice = lat > ice_edge
         ice_i = ICE_IDX[np.clip(np.round((0.5 + 0.5 * shade) * (len(ICE) - 1) * np.clip((lat - ice_edge) / 0.06, 0.4, 1)), 1, len(ICE) - 1).astype(int)]
         sea_i = np.where(ice, ice_i, sea_i)
         sea_g = np.where(ice, 0.45 + 0.4 * shade, sea_g)
-        latd = np.degrees(lat)  # cloud bands: tropics + storm tracks, drifting and morphing
+        sea_pal = np.where(ice, a.PI["ice"], sea_pal)
         belt = np.maximum.reduce([np.exp(-((latd - 6) / 9) ** 2), 0.9 * np.exp(-((latd - 50) / 12) ** 2),
                                   0.9 * np.exp(-((latd + 50) / 12) ** 2)]) + 0.12
         cl = np.clip((a.clouds(p, t) * belt - 0.3) / 0.8, 0, 1)
         cloudy = (cl > 0) & ~ice
         cloud_i = CLOUD_IDX[np.clip(np.ceil(cl * (len(CLOUD) - 1)), 1, len(CLOUD) - 1).astype(int)]
         sea_i = np.where(cloudy, cloud_i, sea_i)
-        sea_g = np.where(cloudy, 0.3 + 0.35 * shade * (0.5 + 0.5 * cl), sea_g)
+        sea_g = np.where(cloudy, 0.35 + 0.4 * shade * (0.5 + 0.5 * cl), sea_g)
+        sea_pal = np.where(cloudy, a.PI["cloud"], sea_pal)
         land = cov > 0.15
-        return np.where(land, land_i, sea_i), np.where(land, 0.55 + 0.45 * shade, sea_g)
+        return (np.where(land, land_i, sea_i), np.where(land, 0.55 + 0.45 * shade, sea_g),
+                np.where(land, land_pal, sea_pal))
 
+    def distant_earth(a, W, H):
+        """A small, static Earth hanging in the Moon's sky (upper left), lit from the same side."""
+        land = earth_texture()
+        cx, cy, rad = 0.14 * W, 0.2 * H, 0.055 * H  # screen px
+        px = (np.arange(a.cols) + 0.5)[None, :] * a.cw - a.cols * a.cw / 2 + W / 2
+        py = (np.arange(a.rows) + 0.5)[:, None] * a.ch - a.rows * a.ch / 2 + H / 2
+        u, v = (px - cx) / rad, -(py - cy) / rad
+        u, v = np.broadcast_arrays(u, v)
+        inside = u ** 2 + v ** 2 < 1
+        w = np.sqrt(np.clip(1 - u ** 2 - v ** 2, 0, 1))
+        nrm = np.stack([u, v, w], -1)
+        lat = np.arcsin(np.clip(v * np.cos(0.35) + w * np.sin(0.35), -1, 1))
+        lon = np.arctan2(u, w * np.cos(0.35) - v * np.sin(0.35)) + np.radians(15)
+        isl = sample(land, lat, lon) > 0.5
+        cloud = Waves(77, octaves=3, base=4.0)(unit(lat, lon)) > 0.55
+        b = np.clip(nrm @ a.L, 0, 1) * np.clip(nrm @ a.L * 6 + 0.6, 0, 1)
+        C = np.where(isl, LAND_IDX[np.clip((b * (len(LAND) - 0.01)).astype(int), 0, len(LAND) - 1)],
+                     ROCK_IDX[np.clip((b * 0.7 * (len(ROCK) - 0.01)).astype(int), 0, len(ROCK) - 1)])
+        C = np.where(cloud & (b > 0.1), CLOUD_IDX[-1], C)
+        G = 0.35 + 0.65 * b
+        P = np.where(cloud, a.PI["cloud"], np.where(isl, a.PI["green"], a.PI["sea"]))
+        m = inside & (b > 0.03)
+        return (m, C[m], G[m], P[m])
+
+    # ------------------------------------------------------------ moons
+    def draw_moons(a, C, G, P, t):
+        cell_r = 0.5 * a.ch / a.R
+        for mi, m in enumerate(a.moons):
+            c = a.moon_pos(m, t)
+            s, alb, pal = m.get("size", 0), m.get("alb", 0.8), a.PI[m["pal"]]
+            if m.get("craft"):  # spacecraft: a blinking dot
+                j = int(round(c[0] * a.R / a.cw + a.cols / 2 - 0.5)); i = int(round(-c[1] * a.R / a.ch + a.rows / 2 - 0.5))
+                if 0 <= i < a.rows and 0 <= j < a.cols and a.zplan[i, j] < c[2]:
+                    on = ((t * 40 + mi * 0.37) % 1) < 0.22
+                    C[i, j] = CI["+"] if on else CI["."]
+                    G[i, j] = 0.95 if on else 0.4
+                    P[i, j] = pal
+                continue
+            if s > 0 and alb > 0:  # the moon's shadow on the planet: a black dot crossing the clouds
+                bL = c @ a.L
+                disc = bL ** 2 - (c @ c - 1)
+                if bL > 0 and disc > 0:
+                    tq = bL - np.sqrt(disc)
+                    q = c - tq * a.L
+                    if q[2] > 0:
+                        rs = max(s, cell_r * 0.9)
+                        sh = (a.inn | a.rim) & ((a.x - q[0]) ** 2 + (a.y - q[1]) ** 2 < rs ** 2)
+                        C[sh] = 0; G[sh] = 0
+            j0 = int(np.floor((c[0] - s) * a.R / a.cw + a.cols / 2 - 1)); j1 = int(np.ceil((c[0] + s) * a.R / a.cw + a.cols / 2 + 1))
+            i0 = int(np.floor(-(c[1] + s) * a.R / a.ch + a.rows / 2 - 1)); i1 = int(np.ceil(-(c[1] - s) * a.R / a.ch + a.rows / 2 + 1))
+            i0, j0 = max(i0, 0), max(j0, 0); i1, j1 = min(i1, a.rows), min(j1, a.cols)
+            if i0 >= i1 or j0 >= j1:
+                continue
+            X, Y = a.x[i0:i1, j0:j1], a.y[i0:i1, j0:j1]
+            if s * a.R < 0.75 * a.cw:  # smaller than a character: one dot, brightness by phase
+                d2 = (X - c[0]) ** 2 + ((Y - c[1]) * a.cw / a.ch) ** 2
+                ii, jj = np.unravel_index(np.argmin(d2), d2.shape)
+                gi, gj = i0 + ii, j0 + jj
+                hidden = a.zplan[gi, gj] > c[2] or (a.ring_any[gi, gj] and a.ring_z[gi, gj] > c[2] and a.ring_b[gi, gj] > 0.15 if a.ring_back is not None else False)
+                if not hidden:
+                    ph = 0.5 + 0.5 * (-c / np.linalg.norm(c)) @ a.L * -1 if alb > 0 else 0
+                    b = alb * (0.35 + 0.65 * np.clip(ph, 0, 1)) if alb > 0 else 0
+                    C[gi, gj] = ROCK_IDX[int(np.clip(b * (len(ROCK) - 0.01), 3 if alb > 0 else 0, len(ROCK) - 1))]
+                    G[gi, gj] = 0.45 + 0.55 * b
+                    P[gi, gj] = pal
+                continue
+            u, v = (X - c[0]) / s, (Y - c[1]) / s
+            inside = u ** 2 + v ** 2 <= 1
+            w = np.sqrt(np.clip(1 - u ** 2 - v ** 2, 0, 1))
+            zsurf = c[2] + s * w
+            vis = inside & (a.zplan[i0:i1, j0:j1] < zsurf)
+            if a.ring_back is not None:
+                vis &= ~(a.ring_any[i0:i1, j0:j1] & (a.ring_z[i0:i1, j0:j1] > zsurf) & (a.ring_b[i0:i1, j0:j1] > 0.15))
+            nrm = np.stack([u, v, w], -1)
+            tex = 1 + 0.12 * a.moon_noise(nrm @ np.array([[0.8, 0.1, 0.6], [0.2, 0.9, -0.1], [-0.5, 0.3, 0.8]]) + mi)
+            b = np.clip(alb * tex * np.clip(nrm @ a.L, 0, 1) * np.clip(nrm @ a.L * 6 + 0.6, 0, 1) + 0.015 * alb, 0, 1)
+            sub = (slice(i0, i1), slice(j0, j1))
+            C[sub] = np.where(vis, ROCK_IDX[(b * (len(ROCK) - 0.01)).astype(int)], C[sub])
+            G[sub] = np.where(vis, 0.4 + 0.6 * b, G[sub])
+            P[sub] = np.where(vis, pal, P[sub])
+
+    # ------------------------------------------------------------ frames
     def box(a):
-        """Cell bounding box (c0, r0, c1, r1 exclusive) of everything that moves fast: body, rings, glow."""
+        """Cell bounding box (c0, r0, c1, r1 exclusive) of everything that moves fast: body, rings, glow, moons."""
         rr, cc = np.nonzero(a.footprint)
         return int(cc.min()), int(rr.min()), int(cc.max()) + 1, int(rr.max()) + 1
 
@@ -540,13 +791,15 @@ class Renderer:
         return any(0 <= (t - t0) / dur < 1 for t0, dur, *_ in a.meteors)
 
     def frame(a, k):
-        """Returns (char index grid, gray-level grid 0..15) for frame k of n."""
+        """Returns (char index grid, color byte grid = palette << 4 | gray level) for frame k of n."""
         t = k / a.n
         C = np.zeros((a.rows, a.cols), np.uint8)
         G = np.zeros((a.rows, a.cols))
+        P = np.full((a.rows, a.cols), a.main, np.int64)
         tw = a.star_base * (0.6 + 0.4 * np.sin(2 * np.pi * a.star_k * t + a.star_ph))
         C[a.star_pos] = a.star_ch
         G[a.star_pos] = tw
+        P[a.star_pos] = a.star_pal
         for t0, dur, (r0, c0), ang, length in a.meteors:
             s = (t - t0) / dur
             if 0 <= s < 1:
@@ -561,49 +814,61 @@ class Renderer:
                     if 0 <= rr < a.rows and 0 <= cc < a.cols and a.sky[rr, cc] and head - i >= 0:
                         C[rr, cc] = CI["*" if i == 0 else chr_ if i < 6 else "."]
                         G[rr, cc] = env * (1 - i / 13)
+                        P[rr, cc] = a.PI["white"] if i < 3 else a.PI["stargold"]
+        if a.deco is not None:
+            m, dc, dg, dp = a.deco
+            C[m] = dc; G[m] = dg; P[m] = dp
         if a.halo is not None:
             C[a.halo] = CI["."]
             G[a.halo] = a.halo_g
+            P[a.halo] = a.PI.get("halo", a.main)
         if a.corona is not None:
-            c = a.cor_base * (0.85 + 0.15 * a.flick(np.stack([np.cos(a.cor_th), np.sin(a.cor_th), 0 * a.cor_th], -1), t))
+            c = a.cor_base * (0.88 + 0.12 * a.flick(np.stack([np.cos(a.cor_th), np.sin(a.cor_th), 0 * a.cor_th], -1), t))
             pulse = a.prom * (0.75 + 0.25 * np.sin(2 * np.pi * t * 3 + a.cor_th * 5))
-            v = np.maximum(c * 0.8, pulse)
-            ci = CORONA_IDX[np.clip((v * (len(CORONA) - 0.01)).astype(int), 0, len(CORONA) - 1)]
-            ci = np.where(pulse > c * 0.8, CI["~"] * (pulse > 0.25) + ci * (pulse <= 0.25), ci)
-            C[a.corona] = ci
+            is_prom = pulse > np.maximum(c * 0.8, 0.2)
+            v = np.where(is_prom, pulse, c * 0.85)
+            ci = CORONA_IDX[np.clip((v * (len(CORONA) - 1.01)).astype(int), 0, len(CORONA) - 2)]
+            C[a.corona] = np.where(is_prom, CI["~"], ci)
             G[a.corona] = 0.3 + 0.7 * v
+            P[a.corona] = np.where(is_prom, a.PI["prom"], a.PI["corona"])
         if a.ring_back is not None:
             b = a.ring_b[a.ring_back]
             C[a.ring_back] = ROCK_IDX[np.clip((b * (len(ROCK) - 0.01)).astype(int), 1, len(ROCK) - 1)]
             G[a.ring_back] = 0.35 + 0.65 * b
-        ci, g = a.sphere(t)
-        C[a.inn] = ci; G[a.inn] = g
+            P[a.ring_back] = a.ring_pal[a.ring_back]
+        ci, g, pal = a.sphere(t)
+        C[a.inn] = ci; G[a.inn] = g; P[a.inn] = pal
         C[a.rim] = a.rim_idx[a.rim]
         G[a.rim] = 0.35 + 0.65 * a.rim_nl
+        P[a.rim] = a.main
         if a.ring_front is not None:
             b = a.ring_b[a.ring_front]
             C[a.ring_front] = ROCK_IDX[np.clip((b * (len(ROCK) - 0.01)).astype(int), 1, len(ROCK) - 1)]
             G[a.ring_front] = 0.35 + 0.65 * b
+            P[a.ring_front] = a.ring_pal[a.ring_front]
+        a.draw_moons(C, G, P, t)
         Gq = np.clip(np.round(G * (GRAY_LEVELS - 1)), 0, GRAY_LEVELS - 1).astype(np.uint8)
         Gq[C == 0] = 0
         C[Gq == 0] = 0
-        return C, Gq
+        Gc = np.where(Gq > 0, (P.astype(np.uint8) << 4) | Gq, 0).astype(np.uint8)
+        return C, Gc
 
-    def image(a, C, G, tint=False):
-        tiles = a.atlas[C] * (G.astype(np.float32) / (GRAY_LEVELS - 1))[..., None, None]
-        img = tiles.transpose(0, 2, 1, 3).reshape(a.rows * a.ch, a.cols * a.cw)
-        out = np.zeros((a.H, a.W), np.uint8)
+    def image(a, C, Gc):
+        """RGB screenshot of a frame (for previews and MP4s)."""
+        lvl = (Gc & 15).astype(np.float32) / (GRAY_LEVELS - 1)
+        rgb = np.array(a.pal_rgb, np.float32)[Gc >> 4] / 255 * lvl[..., None]   # (rows, cols, 3)
+        tiles = a.atlas[C][..., None] * rgb[:, :, None, None, :]                 # (rows, cols, ch, cw, 3)
+        img = tiles.transpose(0, 2, 1, 3, 4).reshape(a.rows * a.ch, a.cols * a.cw, 3)
+        out = np.zeros((a.H, a.W, 3), np.uint8)
         oy, ox = (a.H - img.shape[0]) // 2, (a.W - img.shape[1]) // 2
         out[oy:oy + img.shape[0], ox:ox + img.shape[1]] = np.clip(img * 255, 0, 255).astype(np.uint8)
-        if tint:
-            return (out[..., None] * (np.array(a.spec["tint"]) / 255)).astype(np.uint8)
         return out
 
 
 def write_asciiloop(path, r, fps, frames):
-    """Header + raw-deflate body: frame 0 (chars, grays), then n deltas (frame k -> k+1, wrapping).
+    """Header + raw-deflate body: frame 0 (chars, colors), then n deltas (frame k -> k+1, wrapping).
     Each delta: u16 count (bit 15 set = a shooting star is moving, so redraw the sky at full rate),
-    then count x (u16 cell index, u8 char, u8 gray)."""
+    then count x (u16 cell index, u8 char, u8 color = palette << 4 | gray level)."""
     n = len(frames)
     cells = r.rows * r.cols
     assert cells < 65536
@@ -621,11 +886,11 @@ def write_asciiloop(path, r, fps, frames):
     comp = zlib.compressobj(9, zlib.DEFLATED, -15)
     data = comp.compress(bytes(body)) + comp.flush()
     chars = "".join(CHARS)
-    # u16 x18: version, cols, rows, cell w, cell h, font px, fps, design W, design H, #chars, baseline px,
-    #          fast box c0, r0, c1, r1 (cells), tint r, g, b
-    hdr = b"ASCL" + struct.pack("<18H", 4, r.cols, r.rows, r.cw, r.ch, r.font_px, fps, r.W, r.H, len(chars), r.asc,
-                                *r.box(), *r.spec["tint"])
-    hdr += struct.pack("<I", n) + chars.encode("utf-16-le")
+    # u16 x16: version, cols, rows, cell w, cell h, font px, fps, design W, design H, #chars, baseline px,
+    #          fast box c0, r0, c1, r1 (cells), #palette colors; then u32 frames, chars (UTF-16), palette (RGB bytes)
+    hdr = b"ASCL" + struct.pack("<16H", 5, r.cols, r.rows, r.cw, r.ch, r.font_px, fps, r.W, r.H, len(chars), r.asc,
+                                *r.box(), len(r.pal_rgb))
+    hdr += struct.pack("<I", n) + chars.encode("utf-16-le") + bytes(np.array(r.pal_rgb, np.uint8).ravel())
     with open(path, "wb") as f:
         f.write(hdr + data)
     return os.path.getsize(path)
@@ -642,7 +907,7 @@ def render(kind, w, h, fps=15, period=None, scale=1.0, mp4=True, out="."):
     if mp4:
         import imageio_ffmpeg
         cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
-               "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+               "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
                "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-tune", "animation",
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", base + ".mp4"]
         ff = subprocess.Popen(cmd, stdin=subprocess.PIPE)
@@ -659,13 +924,13 @@ def main():
     ap.add_argument("--w", type=int, default=1920)
     ap.add_argument("--h", type=int, default=1080)
     ap.add_argument("--fps", type=int, default=15)
-    ap.add_argument("--period", type=float, default=None, help="seconds per rotation")
+    ap.add_argument("--period", type=float, default=None, help="seconds per loop")
     ap.add_argument("--scale", type=float, default=1.0, help="character size multiplier")
     ap.add_argument("--preview", type=float, nargs="?", const=0.0, default=None,
                     help="write one PNG at this point in the loop (0..1) instead")
     ap.add_argument("--no-mp4", action="store_true")
     ap.add_argument("--out", default=".", help="output folder")
-    ap.add_argument("--jobs", type=int, default=6, help="parallel renders for 'all'")
+    ap.add_argument("--jobs", type=int, default=6, help="parallel renders for several bodies")
     o = ap.parse_args()
     kinds = list(BODIES) if o.kind == "all" else o.kind.split(",")
     for k in kinds:
@@ -675,7 +940,7 @@ def main():
         for kind in kinds:
             n = int(round((o.period or BODIES[kind]["period"]) * o.fps))
             r = Renderer(kind, o.w, o.h, o.scale, n)
-            Image.fromarray(r.image(*r.frame(int(o.preview * n)), tint=True)).save(os.path.join(o.out, f"{kind}_preview.png"))
+            Image.fromarray(r.image(*r.frame(int(o.preview * n)))).save(os.path.join(o.out, f"{kind}_preview.png"))
             print("wrote", f"{kind}_preview.png", flush=True)
         return
     if len(kinds) > 1:
