@@ -27,16 +27,16 @@
 
 spinning ascii planets on your desktop. windows 10 / 11.
 
-### [`[ download AsciiPlanets.exe ]`](https://github.com/chanceashepherd-cell/ascii-spin-wallpapers/releases/latest/download/AsciiPlanets.exe)
+### [`[ download AsciiPlanets.exe ]`](https://www.chanceshepherd.com/downloads/AsciiPlanets.exe)
 
 <table>
 <tr>
-<td><img src="docs/earth.gif" alt="earth"><br><sub>earth, and the moon going around it</sub></td>
-<td><img src="docs/saturn.gif" alt="saturn"><br><sub>saturn, its rings, titan</sub></td>
+<td><img src="https://www.chanceshepherd.com/photos/AsciiPlanets/earth.gif" alt="earth"><br><sub>earth, and the moon going around it</sub></td>
+<td><img src="https://www.chanceshepherd.com/photos/AsciiPlanets/saturn.gif" alt="saturn"><br><sub>saturn, its rings, titan</sub></td>
 </tr>
 <tr>
-<td><img src="docs/jupiter.gif" alt="jupiter"><br><sub>jupiter's moons casting shadow dots</sub></td>
-<td><img src="docs/sun.gif" alt="sun"><br><sub>the sun, with a planet in transit</sub></td>
+<td><img src="https://www.chanceshepherd.com/photos/AsciiPlanets/jupiter.gif" alt="jupiter"><br><sub>jupiter's moons casting shadow dots</sub></td>
+<td><img src="https://www.chanceshepherd.com/photos/AsciiPlanets/sun.gif" alt="sun"><br><sub>the sun, with a planet in transit</sub></td>
 </tr>
 </table>
 
@@ -67,7 +67,7 @@ pluto     the heart. charon
 
 ## the app
 
-<img src="docs/welcome.png" width="300" alt="welcome window"> <img src="docs/picker.png" width="260" alt="picker window">
+<img src="https://www.chanceshepherd.com/photos/AsciiPlanets/welcome.png" width="300" alt="welcome window"> <img src="https://www.chanceshepherd.com/photos/AsciiPlanets/picker.png" width="260" alt="picker window">
 
 one world per screen, any screen size. `[x] colors` off for plain white-on-black.
 it stops completely when your windows cover it.
