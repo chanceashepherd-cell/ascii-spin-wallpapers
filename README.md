@@ -1,34 +1,86 @@
+```
+                                      .
+       .                                                                     %o.
+                   .                  +         ___                                         '
+                   .. :::,.:=======::.,:\\______---______//
+ a          ..:-=++*===:++==*+*******\\\****=======,,-::...///
+         ,:=+**=:-=+oa#############\\+*+*******+====---:::,.. //.
+       ,-+**+,:+a########o*+=---,\\#ao***+++*******++==--::,,.  //+-::.
+      .-++*-.+########*-,,,,,,..\#@%%@%aoo**+++++++++===--::,,.   /.,,,..
+      .-*+*,,#######a:,,,,,.   (#%%@@@%%%#ao****++++===---::,,.    )...... ..
+       ,=**=.o######a,,,,,    (@%%@@@@@@%###aao*+++===---::,,..     )......... ..
+        ,-+*=,+######*:,,,.   (@@@@@@@@@%@%#aaooo**++===--::,,.     )   ........  ...
+          ,=+*-:+#####a+:,,,. (%@@@@@@%@@@%%####aoo*++==--::,..     )      ........  ..,,
+            .:++=-=*#####o=:,,(o#%@@@@@@@@%###aaoo**++==-::,,.      )        ....,:==,=*+-,
+               .:=+=-=+a####a+(:,*a#%%@@%%%%%%#aao*++==--::,..      )     ....+*#####o.=**=,
+                  .,:=+==++o####a*+-:,*ooa####aaooo**++==-:,.      )   .,,,,,:a#######,,*+*-.
+                       .:-===++*oa####o*+--:,++*++++==--::,.      \..,,,,,,-*########+.-*++-.  .
+                            .::-+/=++**o#####aoo+++=----,,,,,,,,\\,---=+*o########a+:,+**+-,
+                                  ./:--+==+++*+*oo###########################ao+=-:=**+=:,
+                                     ///---::,-=-+=-==+++=+**\*******+*==++:===*++=-:..
+                                        //------.  ------\\:,.::=======:.,::: ..
+                                                ---
+
+```
+
 # ascii planets
 
 spinning ascii planets on your desktop. windows 10 / 11.
 
-| | |
-|---|---|
-| ![earth](docs/earth.gif) | ![jupiter](docs/jupiter.gif) |
-| ![saturn](docs/saturn.gif) | ![sun](docs/sun.gif) |
+### [`[ download AsciiPlanets.exe ]`](https://github.com/chanceashepherd-cell/ascii-spin-wallpapers/releases/latest/download/AsciiPlanets.exe)
+
+<table>
+<tr>
+<td><img src="docs/earth.gif" alt="earth"><br><sub>earth, and the moon going around it</sub></td>
+<td><img src="docs/saturn.gif" alt="saturn"><br><sub>saturn, its rings, titan</sub></td>
+</tr>
+<tr>
+<td><img src="docs/jupiter.gif" alt="jupiter"><br><sub>jupiter's moons casting shadow dots</sub></td>
+<td><img src="docs/sun.gif" alt="sun"><br><sub>the sun, with a planet in transit</sub></td>
+</tr>
+</table>
 
 ## install
 
-1. grab `AsciiPlanets.exe` from [releases](../../releases/latest)
+1. download `AsciiPlanets.exe` (one file, ~11 mb)
 2. open it, hit `[ install ]`
 3. click the `@` in your tray to pick a world
 
 windows may say *"windows protected your pc"*. it's a small unsigned app, so click *more info*, then *run anyway*.
+uninstall any time from settings > apps.
 
-## what's in it
+## worlds
 
 ```
-sun  mercury  venus  earth  moon  mars
-jupiter  saturn  uranus  neptune  pluto
+sun       sunspots, a corona, a planet passing in front
+mercury   craters and rays. the sun's glare in the corner
+venus     swirling clouds. spins backwards
+earth     real continents, clouds, sea ice. the moon goes around it
+moon      maria, craters, tycho's rays. a tiny earth in the sky
+mars      ice caps, olympus mons, valles marineris. phobos and deimos
+jupiter   belts, the red spot. four moons casting shadow dots
+saturn    rings with the cassini gap, the hexagon. titan and friends
+uranus    tipped on its side, thin rings, five moons
+neptune   the dark spot, faint rings. triton going backwards
+pluto     the heart. charon
 ```
 
-each with its moons and bits: the moon going around earth, jupiter's moons
-casting shadows, saturn's rings, pluto and charon, and so on.
+## the app
 
-- one world per screen, any screen size
-- pauses itself when windows cover it, so it's light on your pc
-- `[x] colors` off for plain white-on-black
-- uninstall from settings > apps
+<img src="docs/welcome.png" width="300" alt="welcome window"> <img src="docs/picker.png" width="260" alt="picker window">
+
+one world per screen, any screen size. `[x] colors` off for plain white-on-black.
+it stops completely when your windows cover it.
+
+## how it works
+
+```
+ascii_spin.py  -->  every frame as text  -->  AsciiPlanets.exe  -->  your desktop
+(3d math, once)     (only what changes)       (tiny player)         (behind your icons)
+```
+
+all the heavy lifting happens once, ahead of time. the player just swaps the few
+hundred characters that change each frame.
 
 ## build it yourself
 
@@ -38,5 +90,4 @@ python ascii_spin.py all --w 1920 --h 1080 --no-mp4 --out worlds
 player\build.bat
 ```
 
-`ascii_spin.py` draws every frame ahead of time as text. the player just plays it
-back, swapping only the characters that change.
+made by [chance shepherd](https://chanceshepherd.com).
