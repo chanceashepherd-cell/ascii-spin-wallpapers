@@ -1,0 +1,3 @@
+*.asciiloop binary
+*.gif binary
+*.bat text eol=crlf

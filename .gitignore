@@ -1,0 +1,9 @@
+pylib/
+.venv/
+__pycache__/
+*_preview.png
+*_crop.png
+*_t*.png
+*.mp4
+*.exe
+dist/
