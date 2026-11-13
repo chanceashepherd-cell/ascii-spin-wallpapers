@@ -1,4 +1,4 @@
-// ASCII Planets: spinning ASCII-art worlds as a live desktop wallpaper.
+﻿// ASCII Planets: spinning ASCII-art worlds as a live desktop wallpaper.
 // Everything (the player and all the worlds) is in this one exe. Run it once to install.
 using System;
 using System.Collections.Generic;
@@ -17,7 +17,7 @@ using Microsoft.Win32;
 static class Info
 {
     public const string Name = "ASCII Planets";
-    public const string Version = "2.0";
+    public const string Version = "2.5";
     public const string Publisher = "Chance Shepherd";
     public const string Url = "https://github.com/chanceashepherd-cell/ascii-spin-wallpapers";
     public static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);
@@ -29,6 +29,31 @@ static class Info
     public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AsciiPlanets";
     public static string ExePath { get { return Path.GetFullPath(Application.ExecutablePath); } }
     public static bool RunningInstalled { get { return string.Equals(ExePath, Path.GetFullPath(InstallExe), StringComparison.OrdinalIgnoreCase); } }
+}
+
+/// A small text log in %APPDATA%\ASCII Planets\log.txt, so problems can be traced after the fact.
+static class Log
+{
+    static readonly string File_ = Path.Combine(Info.DataDir, "log.txt");
+    static readonly object gate = new object();
+    public static void Write(string line)
+    {
+        try
+        {
+            lock (gate)
+            {
+                Directory.CreateDirectory(Info.DataDir);
+                var fi = new FileInfo(File_);
+                if (fi.Exists && fi.Length > 256 * 1024)  // keep it small: start over, keeping the last bit
+                {
+                    string keep = File.ReadAllText(File_);
+                    File.WriteAllText(File_, keep.Substring(keep.Length - 32 * 1024));
+                }
+                File.AppendAllText(File_, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + line + Environment.NewLine);
+            }
+        }
+        catch { }
+    }
 }
 
 // ---------------------------------------------------------------------------------- the worlds
@@ -106,6 +131,10 @@ class Settings
     public readonly Dictionary<string, string> Assign = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // DISPLAYn -> body | none
     public string Pause = "hidden";  // hidden | focus | maximized | never
     public bool Colors = true;
+    public bool LockScreen = false;  // also put the still on the lock screen
+    // bookkeeping, kept as written: "still.<screen>" = what's on that screen's wallpaper, "orig.<screen>" /
+    // "orig.lock" = backups of the original wallpaper and lock screen to restore later
+    public readonly Dictionary<string, string> Extra = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     public double Speed = 1.0;
     public bool Existed;
 
@@ -129,7 +158,10 @@ class Settings
                     double sp;
                     if (double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sp) && sp > 0) s.Speed = sp;
                     break;
-                default: s.Assign[key] = val.ToLowerInvariant(); break;
+                case "lockscreen": s.LockScreen = val.Equals("on", StringComparison.OrdinalIgnoreCase) || val == "1"; break;
+                default:
+                    if (key.Contains(".")) s.Extra[key] = val; else s.Assign[key] = val.ToLowerInvariant();
+                    break;
             }
         }
         return s;
@@ -144,6 +176,8 @@ class Settings
         sb.AppendLine("# pause = hidden (only when windows cover it) | focus (whenever another app is in use) | maximized | never");
         sb.AppendLine("pause = " + Pause);
         sb.AppendLine("colors = " + (Colors ? "on" : "off"));
+        sb.AppendLine("lockscreen = " + (LockScreen ? "on" : "off"));
+        foreach (var kv in Extra) sb.AppendLine(kv.Key + " = " + kv.Value);
         sb.AppendLine("speed = " + Speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
         try { Directory.CreateDirectory(Info.DataDir); File.WriteAllText(Info.SettingsFile, sb.ToString()); } catch { }
     }
@@ -162,9 +196,69 @@ static class Installer
     {
         using (var k = Registry.CurrentUser.CreateSubKey(Info.RunKey))
         {
-            if (on) k.SetValue(Info.Name, "\"" + Info.ExePath + "\"");
+            if (on) k.SetValue(Info.Name, StartupCommand(Info.ExePath));
             else k.DeleteValue(Info.Name, false);
         }
+        if (on) CreateLogonTask(Info.ExePath); else DeleteLogonTask();
+    }
+
+    static string StartupCommand(string exe) { return "\"" + exe + "\" --startup"; }
+
+    const string TaskName = "ASCII Planets";
+
+    static int Schtasks(string args)
+    {
+        try
+        {
+            var p = Process.Start(new ProcessStartInfo("schtasks.exe", args) { CreateNoWindow = true, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden });
+            p.WaitForExit(10000);
+            return p.HasExited ? p.ExitCode : -1;
+        }
+        catch { return -1; }
+    }
+
+    /// A task that runs the moment you log in. The normal startup list is held back by Windows for a while
+    /// after login; a logon task isn't, so the planet is up much sooner. (The startup entry stays as a fallback.)
+    public static void CreateLogonTask(string exe)
+    {
+        string user = Environment.UserDomainName + "\\" + Environment.UserName;
+        string xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+            "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
+            "<RegistrationInfo><Description>Starts ASCII Planets when you log in.</Description></RegistrationInfo>" +
+            "<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + System.Security.SecurityElement.Escape(user) + "</UserId></LogonTrigger></Triggers>" +
+            "<Principals><Principal id=\"Author\"><UserId>" + System.Security.SecurityElement.Escape(user) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>" +
+            "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>" +
+            "<Actions Context=\"Author\"><Exec><Command>\"" + System.Security.SecurityElement.Escape(exe) + "\"</Command><Arguments>--startup</Arguments></Exec></Actions></Task>";
+        string tmp = Path.Combine(Path.GetTempPath(), "asciiplanets_task.xml");
+        try
+        {
+            File.WriteAllText(tmp, xml, Encoding.Unicode);
+            int code = Schtasks("/create /tn \"" + TaskName + "\" /xml \"" + tmp + "\" /f");
+            Log.Write(code == 0 ? "logon task set up" : "couldn't set up logon task (" + code + "), the startup entry still works");
+        }
+        finally { try { File.Delete(tmp); } catch { } }
+    }
+
+    public static void DeleteLogonTask() { Schtasks("/delete /tn \"" + TaskName + "\" /f"); }
+    static bool LogonTaskExists() { return Schtasks("/query /tn \"" + TaskName + "\"") == 0; }
+
+    /// Bring older installs up to date: --startup on the startup entry, and the logon task.
+    public static void UpgradeStartupEntry()
+    {
+        if (!Info.RunningInstalled) return;
+        try
+        {
+            bool enabled;
+            using (var k = Registry.CurrentUser.OpenSubKey(Info.RunKey, true))
+            {
+                var v = k == null ? null : k.GetValue(Info.Name) as string;
+                enabled = v != null;
+                if (v != null && v.IndexOf("--startup", StringComparison.OrdinalIgnoreCase) < 0) k.SetValue(Info.Name, StartupCommand(Info.InstallExe));
+            }
+            if (enabled && !LogonTaskExists()) CreateLogonTask(Info.InstallExe);
+        }
+        catch { }
     }
 
     /// Ask a running copy to quit (and wait for it), e.g. before replacing its exe.
@@ -199,14 +293,18 @@ static class Installer
         }
         using (var k = Registry.CurrentUser.CreateSubKey(Info.RunKey))
         {
-            if (startWithWindows) k.SetValue(Info.Name, "\"" + Info.InstallExe + "\"");
+            if (startWithWindows) k.SetValue(Info.Name, StartupCommand(Info.InstallExe));
             else k.DeleteValue(Info.Name, false);
         }
+        if (startWithWindows) CreateLogonTask(Info.InstallExe); else DeleteLogonTask();
     }
 
-    /// Remove everything Install added (call DeleteFolderAfterExit as the very last step).
+    /// Remove everything Install added and put the original wallpaper and lock screen back
+    /// (call DeleteFolderAfterExit as the very last step).
     public static void Uninstall()
     {
+        try { Backdrop.RestoreAll(Settings.Load()); } catch (Exception e) { Log.Write("restore on uninstall: " + e.Message); }
+        DeleteLogonTask();
         using (var k = Registry.CurrentUser.CreateSubKey(Info.RunKey)) k.DeleteValue(Info.Name, false);
         Registry.CurrentUser.DeleteSubKeyTree(Info.UninstallKey, false);
         try { File.Delete(Info.StartMenuLink); } catch { }
@@ -234,6 +332,176 @@ static class Installer
         st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, s, new object[] { target + ",0" });
         st.InvokeMember("Save", BindingFlags.InvokeMethod, null, s, null);
         Marshal.FinalReleaseComObject(s); Marshal.FinalReleaseComObject(shell);
+    }
+}
+
+// ---------------------------------------------------------------------------------- the still wallpaper
+
+/// Puts a still of each screen's world in Windows' own wallpaper (and, optionally, the lock screen), so the
+/// planet is there from the moment you log in, before the app has even started. Originals are backed up
+/// and put back when a screen is set to off, on exit from the tray, and on uninstall.
+static class Backdrop
+{
+    static readonly string StillDir = Path.Combine(Info.DataDir, "stills"), OrigDir = Path.Combine(Info.DataDir, "original");
+
+    [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDesktopWallpaper
+    {
+        void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
+        [return: MarshalAs(UnmanagedType.LPWStr)] string GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitorID);
+        [return: MarshalAs(UnmanagedType.LPWStr)] string GetMonitorDevicePathAt(uint monitorIndex);
+        uint GetMonitorDevicePathCount();
+        N.RECT GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitorID);
+        void SetBackgroundColor(uint color);
+        uint GetBackgroundColor();
+        void SetPosition(int position);
+        int GetPosition();
+        void SetSlideshow(IntPtr items);
+        IntPtr GetSlideshow();
+        void SetSlideshowOptions(int options, uint slideshowTick);
+        void GetSlideshowOptions(out int options, out uint slideshowTick);
+        void AdvanceSlideshow([MarshalAs(UnmanagedType.LPWStr)] string monitorID, int direction);
+        int GetStatus();
+        void Enable([MarshalAs(UnmanagedType.Bool)] bool enable);
+    }
+    [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")] class DesktopWallpaperClass { }
+
+    static IDesktopWallpaper Api() { return (IDesktopWallpaper)new DesktopWallpaperClass(); }
+
+    /// Windows' id for the monitor at these bounds (closest match).
+    static string MonitorId(IDesktopWallpaper dw, Rectangle b)
+    {
+        string best = null; long bestD = long.MaxValue;
+        uint n = dw.GetMonitorDevicePathCount();
+        for (uint i = 0; i < n; i++)
+        {
+            string id;
+            N.RECT r;
+            try { id = dw.GetMonitorDevicePathAt(i); r = dw.GetMonitorRECT(id); } catch { continue; }
+            long d = Math.Abs((long)r.L - b.Left) + Math.Abs((long)r.T - b.Top) + Math.Abs((long)(r.R - r.L) - b.Width);
+            if (d < bestD) { bestD = d; best = id; }
+        }
+        return best;
+    }
+
+    static string Backup(string path, string name)
+    {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return path ?? "";
+        // never treat one of our own stills as somebody's original wallpaper; fall back to any real backup
+        if (path.StartsWith(StillDir, StringComparison.OrdinalIgnoreCase) || path.StartsWith(OrigDir, StringComparison.OrdinalIgnoreCase))
+        {
+            if (path.StartsWith(OrigDir, StringComparison.OrdinalIgnoreCase)) return path;
+            var any = Directory.Exists(OrigDir) ? Directory.GetFiles(OrigDir, "*.*") : new string[0];
+            foreach (var f in any) if (!Path.GetFileName(f).StartsWith("lockscreen", StringComparison.OrdinalIgnoreCase)) return f;
+            return "";
+        }
+        Directory.CreateDirectory(OrigDir);
+        string copy = Path.Combine(OrigDir, name + Path.GetExtension(path));
+        File.Copy(path, copy, true);
+        return copy;
+    }
+
+    /// Make this screen's Windows wallpaper the still of what it's showing (wall must still be at frame 0).
+    public static void ShowStill(Settings s, Screen screen, Wall w, string stillKey)
+    {
+        string id = PickerForm.Id(screen), cur;
+        if (s.Extra.TryGetValue("still." + id, out cur) && cur == stillKey) return;  // already showing this
+        Directory.CreateDirectory(StillDir);
+        string png = Path.Combine(StillDir, id + "_" + ((uint)stillKey.GetHashCode()).ToString("x8") + ".png");
+        w.SaveStill(png);
+        var dw = Api();
+        string mid = MonitorId(dw, screen.Bounds);
+        if (mid == null) { Log.Write("no wallpaper monitor found for " + id); return; }
+        if (!s.Extra.ContainsKey("orig." + id)) s.Extra["orig." + id] = Backup(dw.GetWallpaper(mid), id);
+        dw.SetWallpaper(mid, png);
+        foreach (var f in Directory.GetFiles(StillDir, id + "_*.png"))
+            if (!f.Equals(png, StringComparison.OrdinalIgnoreCase)) try { File.Delete(f); } catch { }
+        s.Extra["still." + id] = stillKey;
+        s.Extra["stillfile." + id] = png;
+        if (screen.Primary && s.LockScreen) SetLock(s, png, false);
+        s.Save();
+        Log.Write("wallpaper on " + id + " is now its still");
+    }
+
+    /// Put a screen's original wallpaper back.
+    public static void RestoreScreen(Settings s, Screen screen)
+    {
+        string id = PickerForm.Id(screen), orig;
+        if (!s.Extra.TryGetValue("orig." + id, out orig)) return;
+        try
+        {
+            var dw = Api();
+            string mid = MonitorId(dw, screen.Bounds);
+            if (orig.StartsWith(StillDir, StringComparison.OrdinalIgnoreCase)) orig = Backup(orig, id);  // a still recorded by an older version
+            if (mid != null && File.Exists(orig)) dw.SetWallpaper(mid, orig);
+        }
+        catch (Exception e) { Log.Write("restore wallpaper on " + id + ": " + e.Message); }
+        s.Extra.Remove("orig." + id); s.Extra.Remove("still." + id); s.Extra.Remove("stillfile." + id);
+        if (screen.Primary) RestoreLock(s, false);
+        s.Save();
+    }
+
+    public static void RestoreAll(Settings s)
+    {
+        foreach (var screen in Screen.AllScreens) RestoreScreen(s, screen);
+        RestoreLock(s, true);
+        s.Save();
+    }
+
+    /// Lock screen picture (WinRT, via Windows PowerShell since this exe targets .NET Framework 4).
+    public static void SetLock(Settings s, string png, bool wait)
+    {
+        if (string.IsNullOrEmpty(png) || !File.Exists(png)) return;
+        RunLockScript(png, wait);
+        s.Extra["lock"] = png;
+    }
+
+    public static void ApplyLockFromPrimary(Settings s)
+    {
+        foreach (var screen in Screen.AllScreens)
+        {
+            string f;
+            if (screen.Primary && s.Extra.TryGetValue("stillfile." + PickerForm.Id(screen), out f)) { SetLock(s, f, false); return; }
+        }
+    }
+
+    public static void RestoreLock(Settings s, bool wait)
+    {
+        if (!s.Extra.ContainsKey("lock")) return;
+        RunLockScript("", wait);
+        s.Extra.Remove("lock");
+    }
+
+    static string Q(string v) { return "'" + v.Replace("'", "''") + "'"; }
+
+    /// img = picture to show, or "" to put the backed-up original back. The original is backed up on first use.
+    static void RunLockScript(string img, bool wait)
+    {
+        Directory.CreateDirectory(OrigDir);
+        string script =
+            "$ErrorActionPreference = 'Stop'\n" +
+            "try {\n" +
+            "  Add-Type -AssemblyName System.Runtime.WindowsRuntime\n" +
+            "  $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]\n" +
+            "  $null = [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]\n" +
+            "  $m = [System.WindowsRuntimeSystemExtensions].GetMethods()\n" +
+            "  $asOp = $m | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1\n" +
+            "  $asAct = $m | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1\n" +
+            "  $dir = " + Q(OrigDir) + "; $img = " + Q(img) + "\n" +
+            "  $orig = Get-ChildItem -LiteralPath $dir -Filter 'lockscreen.*' | Select-Object -First 1\n" +
+            "  if ($img -eq '') { if (-not $orig) { exit }; $img = $orig.FullName }\n" +
+            "  elseif (-not $orig) { $u = [Windows.System.UserProfile.LockScreen]::OriginalImageFile; if ($u -and $u.IsFile -and (Test-Path -LiteralPath $u.LocalPath)) { Copy-Item -LiteralPath $u.LocalPath -Destination (Join-Path $dir ('lockscreen' + [IO.Path]::GetExtension($u.LocalPath))) } }\n" +
+            "  $t = $asOp.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($img))); $t.Wait()\n" +
+            "  $a = $asAct.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($t.Result))); $a.Wait()\n" +
+            "} catch { Add-Content -LiteralPath " + Q(Path.Combine(Info.DataDir, "log.txt")) + " ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  lock screen: ' + $_.Exception.Message) }\n";
+        try
+        {
+            var p = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " +
+                Convert.ToBase64String(Encoding.Unicode.GetBytes(script)))
+            { CreateNoWindow = true, UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden });
+            if (wait) p.WaitForExit(20000);
+        }
+        catch (Exception e) { Log.Write("lock screen: " + e.Message); }
     }
 }
 
@@ -323,7 +591,7 @@ class PickerForm : Form
     readonly List<Screen> screens;
     readonly List<Label> worldLines = new List<Label>(), screenLabels = new List<Label>();
     readonly List<string> names;
-    Label colorsLine, startupLine;
+    Label colorsLine, startupLine, lockLine;
     int current;
 
     public PickerForm(App app)
@@ -335,7 +603,7 @@ class PickerForm : Form
         names = new List<string>(Library.Names); names.Add("none");
 
         int x = Ui.S(28), y = Ui.S(24), lh = Ui.LineH;
-        int height = Ui.S(24) + lh * 2 + Ui.S(8) + (screens.Count > 1 ? lh + Ui.S(12) : 0) + names.Count * lh + Ui.S(16) + lh * 2 + Ui.S(16) + lh + Ui.S(24);
+        int height = Ui.S(24) + lh * 2 + Ui.S(8) + (screens.Count > 1 ? lh + Ui.S(12) : 0) + names.Count * lh + Ui.S(16) + lh * 3 + Ui.S(16) + lh + Ui.S(24);
         Ui.Setup(this, Ui.S(380), height);
 
         Ui.Line(this, "ascii planets", x, y, Ui.Text); y += lh;
@@ -368,6 +636,8 @@ class PickerForm : Form
             if (!Info.RunningInstalled) return;
             Installer.SetStartup(!Installer.StartupEnabled); Refresh();
         });
+        y += lh;
+        lockLine = Ui.Line(this, "", x, y, Ui.Text, delegate { app.SetLockScreen(!app.Settings.LockScreen); Refresh(); });
         y += lh + Ui.S(16);
 
         int bx = x;
@@ -378,7 +648,52 @@ class PickerForm : Form
         Refresh();
     }
 
-    public static string Id(Screen s) { return s.DeviceName.TrimStart('\\', '.'); }
+    /// A name for this physical monitor that stays the same across unplug/replug. Windows' own numbering
+    /// (DISPLAY1, DISPLAY2) gets reshuffled when monitors come and go; the monitor's hardware id (like
+    /// MSI3CA7 or BOE0B74) doesn't. Two identical monitors get the slot number added to tell them apart.
+    public static string Id(Screen s)
+    {
+        string model = Model(s.DeviceName);
+        if (model == null) return Slot(s);
+        int same = 0;
+        foreach (var o in Screen.AllScreens) if (Model(o.DeviceName) == model) same++;
+        return same > 1 ? model + "-" + Slot(s) : model;
+    }
+
+    public static string Slot(Screen s) { return s.DeviceName.TrimStart('\\', '.'); }  // "\\.\DISPLAY1" -> "DISPLAY1"
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevices(string device, uint index, ref DISPLAY_DEVICE dd, uint flags);
+    static readonly Dictionary<string, string> modelCache = new Dictionary<string, string>();
+
+    /// "\\?\DISPLAY#MSI3CA7#5&115aef22&0&UID4355#{...}" -> "MSI3CA7"
+    static string Model(string adapter)
+    {
+        string m;
+        if (modelCache.TryGetValue(adapter, out m)) return m;
+        var dd = new DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
+        m = null;
+        if (EnumDisplayDevices(adapter, 0, ref dd, 1 /*EDD_GET_DEVICE_INTERFACE_NAME*/) && !string.IsNullOrEmpty(dd.DeviceID))
+        {
+            var parts = dd.DeviceID.Split('#');
+            if (parts.Length > 1 && parts[1].Length > 0) m = parts[1];
+        }
+        modelCache[adapter] = m;
+        return m;
+    }
+
+    /// Forget cached monitor names (after a display change, a slot may now hold a different monitor).
+    public static void ForgetMonitors() { modelCache.Clear(); }
 
     public override void Refresh()
     {
@@ -397,6 +712,7 @@ class PickerForm : Form
         colorsLine.Text = (app.Settings.Colors ? "[x]" : "[ ]") + " colors";
         startupLine.Text = Info.RunningInstalled ? (Installer.StartupEnabled ? "[x]" : "[ ]") + " start with windows" : "[ ] start with windows (install first)";
         startupLine.ForeColor = Info.RunningInstalled ? Ui.Text : Ui.Dim;
+        lockLine.Text = (app.Settings.LockScreen ? "[x]" : "[ ]") + " lock screen too";
     }
 
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.DarkTitle(this); }
@@ -407,6 +723,7 @@ class PickerForm : Form
 class App : ApplicationContext
 {
     readonly List<Wall> walls = new List<Wall>();
+    readonly List<Wall> retiring = new List<Wall>();  // replaced walls, kept a moment longer to avoid a flash
     readonly Dictionary<WorldFile, Anim> cache = new Dictionary<WorldFile, Anim>();
     readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
     readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
@@ -426,34 +743,75 @@ class App : ApplicationContext
     PickerForm picker;
     bool manualPause;
 
-    public App(bool showPicker, EventWaitHandle showEvent, EventWaitHandle quitEvent)
+    void OnPower(object s, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume) { Log.Write("resumed from sleep"); rebuild.Stop(); rebuild.Start(); }
+    }
+
+    void OnSession(object s, Microsoft.Win32.SessionSwitchEventArgs e)
+    {
+        if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock || e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLogon)
+        { rebuild.Stop(); rebuild.Start(); }
+    }
+
+    public App(bool showPicker, bool startup, EventWaitHandle showEvent, EventWaitHandle quitEvent)
     {
         ui.CreateControl();
         Settings = Settings.Load();
         if (!Settings.Existed) { DefaultWorlds(); Settings.Save(); showPicker = true; }
+        MigrateSlotNames();
+        Installer.UpgradeStartupEntry();
 
         tick.Tick += delegate { long now = clock.ElapsedMilliseconds; foreach (var w in walls) w.Tick(now); };
         poll.Tick += delegate
         {
+            // watchdog: every screen that should show a world has one, attached to a visible desktop layer
+            // Explorer hides the layer when the Windows wallpaper changes (we change it ourselves for the stills):
+            // just show it again, no need to rebuild anything
             foreach (var w in walls)
-                if (!w.Alive) { if (!rebuild.Enabled) rebuild.Start(); return; }
+                if (N.IsWindow(w.ParentWindow) && !N.IsWindowVisible(w.ParentWindow)) N.ShowWindow(w.ParentWindow, 4 /*SW_SHOWNOACTIVATE*/);
+            bool broken = walls.Count < Expected();
+            foreach (var w in walls) if (!w.Alive) broken = true;
+            if (broken) { if (!rebuild.Enabled) { Log.Write("watchdog: rebuilding"); rebuild.Start(); } return; }
             if (Settings.Pause == "maximized" || Settings.Pause == "hidden") Evaluate();
         };
         rebuild.Interval = 2500;
         rebuild.Tick += delegate { rebuild.Stop(); Build(); };
+        // started at login: Explorer keeps rearranging the desktop for a while (applying the wallpaper etc.),
+        // so check again a few times on top of the watchdog
+        if (startup)
+        {
+            int[] at = { 8000, 20000, 45000 };
+            int next = 0;
+            var settle = new System.Windows.Forms.Timer { Interval = at[0] };
+            settle.Tick += delegate
+            {
+                Build();
+                if (++next < at.Length) settle.Interval = at[next] - at[next - 1]; else { settle.Stop(); settle.Dispose(); }
+            };
+            settle.Start();
+        }
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPower;
+        Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
 
         menu.Font = Ui.Mono(14);
         menu.ShowImageMargin = false;
         menu.Items.Add(new ToolStripMenuItem("pick a world", null, delegate { ShowPicker(); }));
         pauseItem = new ToolStripMenuItem("pause", null, delegate { manualPause = !manualPause; Evaluate(); UpdateTray(); });
         menu.Items.Add(pauseItem);
-        menu.Items.Add(new ToolStripMenuItem("exit", null, delegate { ExitThread(); }));
+        // exiting on purpose puts your own wallpaper and lock screen back (shutting down doesn't, so the
+        // still is there at the next login)
+        menu.Items.Add(new ToolStripMenuItem("exit", null, delegate
+        {
+            try { Backdrop.RestoreAll(Settings); } catch (Exception e) { Log.Write("restore on exit: " + e.Message); }
+            ExitThread();
+        }));
         tray.ContextMenuStrip = menu;
         try { tray.Icon = new Icon(Icon.ExtractAssociatedIcon(Info.ExePath), SystemInformation.SmallIconSize); } catch { tray.Icon = SystemIcons.Application; }
         tray.MouseUp += (s, e) => { if (e.Button == MouseButtons.Left) ShowPicker(); };
         tray.Visible = true;
 
-        onWinEvent = delegate { Evaluate(); };
+        onWinEvent = delegate { try { Evaluate(); } catch (Exception e) { Log.Write("window event: " + e.Message); } };
         // foreground changes, window move/resize ends, minimize/restore (EVENT_SYSTEM_FOREGROUND .. MINIMIZEEND)
         hook = N.SetWinEventHook(0x03, 0x17, IntPtr.Zero, onWinEvent, 0, 0, 0);
         listener = new Listener(delegate { rebuild.Stop(); rebuild.Start(); });
@@ -490,6 +848,13 @@ class App : ApplicationContext
     public void SetWorld(string id, string body) { Settings.Assign[id] = body; Settings.Save(); Build(); }
     public void SetSpeed(double v) { Settings.Speed = v; foreach (var w in walls) w.Speed = v; Settings.Save(); }
     public void SetColors(bool on) { Settings.Colors = on; Settings.Save(); Build(); }
+    public void SetLockScreen(bool on)
+    {
+        Settings.LockScreen = on;
+        try { if (on) Backdrop.ApplyLockFromPrimary(Settings); else Backdrop.RestoreLock(Settings, false); }
+        catch (Exception e) { Log.Write("lock screen: " + e.Message); }
+        Settings.Save();
+    }
     public void SetPause(string mode) { Settings.Pause = mode; Settings.Save(); Build(); }
 
     public void Shuffle()
@@ -548,9 +913,13 @@ class App : ApplicationContext
 
     // ---- wallpapers
 
+    /// The window behind the desktop icons that wallpapers go in, or zero if the desktop isn't ready yet
+    /// (right after login Explorer is still building it; attaching to the wrong window then means
+    /// drawing into something nobody can see, so we wait and retry instead).
     static IntPtr FindWallpaperLayer()
     {
         IntPtr progman = N.FindWindow("Progman", null), res;
+        if (progman == IntPtr.Zero || N.FindWindow("Shell_TrayWnd", null) == IntPtr.Zero) return IntPtr.Zero;
         // ask Explorer to create the WorkerW that sits behind the desktop icons
         N.SendMessageTimeout(progman, 0x052C, new IntPtr(0xD), new IntPtr(1), 0, 1000, out res);
         N.SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out res);
@@ -561,42 +930,108 @@ class App : ApplicationContext
             if (!N.IsWindowVisible(w)) N.ShowWindow(w, 4 /*SW_SHOWNOACTIVATE*/);
             return w;
         }
-        IntPtr found = IntPtr.Zero;                                       // older builds: top-level sibling
+        if (Environment.OSVersion.Version.Build >= 26100) return IntPtr.Zero; // 24H2+: the child layer just isn't there yet
+        IntPtr found = IntPtr.Zero;                                       // older builds: the top-level WorkerW after the icons
         N.EnumWindows(delegate (IntPtr h, IntPtr l)
         {
             if (N.FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
                 found = N.FindWindowEx(IntPtr.Zero, h, "WorkerW", null);
             return true;
         }, IntPtr.Zero);
-        return found != IntPtr.Zero ? found : progman;
+        return found;
+    }
+
+    /// How many screens should be showing a world right now.
+    int Expected()
+    {
+        int n = 0;
+        foreach (var s in Screen.AllScreens) { string b = WorldOn(PickerForm.Id(s)); if (b != "none" && Library.Best(b, s.Bounds) != null) n++; }
+        return n;
+    }
+
+    /// Settings from before monitors were remembered by hardware id used slot names (DISPLAY1...).
+    /// Move each over to the monitor that's in that slot right now, once.
+    void MigrateSlotNames()
+    {
+        bool changed = false;
+        foreach (var screen in Screen.AllScreens)
+        {
+            string slot = PickerForm.Slot(screen), id = PickerForm.Id(screen), v;
+            if (id == slot) continue;
+            if (!Settings.Assign.ContainsKey(id) && Settings.Assign.TryGetValue(slot, out v)) { Settings.Assign[id] = v; changed = true; }
+            foreach (var prefix in new[] { "still.", "stillfile.", "orig." })
+                if (!Settings.Extra.ContainsKey(prefix + id) && Settings.Extra.TryGetValue(prefix + slot, out v)) { Settings.Extra[prefix + id] = v; changed = true; }
+        }
+        // drop every slot-named entry so a later reshuffle can't apply a stale one
+        foreach (var k in new List<string>(Settings.Assign.Keys))
+            if (k.StartsWith("DISPLAY", StringComparison.OrdinalIgnoreCase)) { Settings.Assign.Remove(k); changed = true; }
+        foreach (var k in new List<string>(Settings.Extra.Keys))
+            if (k.IndexOf(".DISPLAY", StringComparison.OrdinalIgnoreCase) >= 0) { Settings.Extra.Remove(k); changed = true; }
+        if (changed) { Settings.Save(); Log.Write("settings now remember monitors by hardware id"); }
     }
 
     void Build()
     {
-        foreach (var w in walls) w.Dispose();
-        walls.Clear();
+        PickerForm.ForgetMonitors();
         IntPtr layer = FindWallpaperLayer();
-        int fps = 1;
+        if (layer == IntPtr.Zero)
+        {
+            Log.Write("desktop not ready yet, retrying");
+            poll.Enabled = true;
+            rebuild.Stop(); rebuild.Interval = 300; rebuild.Start();  // check again quickly: it's usually a moment away
+            return;
+        }
+        rebuild.Interval = 2500;
+        // Screens that didn't change keep their wall (and their place in the animation). Changed ones get a
+        // new wall built and painted on top first; the old one is removed only after, so nothing flashes.
+        var old = new List<Wall>(walls);
+        walls.Clear();
+        int fps = 1, kept = 0;
         var used = new HashSet<WorldFile>();
         foreach (var screen in Screen.AllScreens)
         {
             string body = WorldOn(PickerForm.Id(screen));
-            if (body == "none") continue;
+            if (body == "none") { try { Backdrop.RestoreScreen(Settings, screen); } catch (Exception e) { Log.Write("restore: " + e.Message); } continue; }
             var file = Library.Best(body, screen.Bounds);
             if (file == null) continue;
+            string look = PickerForm.Id(screen) + "|" + body + "|" + file.W + "x" + file.H + "|" + Settings.Colors + "|" + screen.Bounds;
+            string key = look + "|" + layer;
             try
             {
                 Anim a;
                 if (!cache.TryGetValue(file, out a)) cache[file] = a = Anim.Load(Library.Read(file), body);
                 used.Add(file);
-                walls.Add(new Wall(a, screen.Bounds, layer, Settings.Colors, Settings.Speed));
+                var same = old.Find(w => w.Key == key && w.Alive);
+                if (same != null) { old.Remove(same); walls.Add(same); kept++; }
+                else
+                {
+                    var nw = new Wall(a, screen.Bounds, layer, Settings.Colors, Settings.Speed) { Key = key };
+                    walls.Add(nw);
+                    // still at frame 0: make it Windows' own wallpaper too, so it's there at the next login
+                    try { Backdrop.ShowStill(Settings, screen, nw, look); } catch (Exception e) { Log.Write("still wallpaper: " + e.Message); }
+                }
                 fps = Math.Max(fps, (int)Math.Ceiling(a.Fps * Settings.Speed));
             }
             catch (Exception e)
             {
-                tray.ShowBalloonTip(8000, Info.Name, Library.Title(body) + ": " + e.Message, ToolTipIcon.Error);
+                Log.Write("couldn't show " + body + " on " + PickerForm.Id(screen) + ": " + e);
             }
         }
+        // Windows composites the screen on its own schedule, so a just-painted window can take a frame or two
+        // to actually appear. Keep the replaced walls alive underneath for a moment so there's never a gap.
+        if (old.Count > 0)
+        {
+            foreach (var w in old) w.SetPlaying(false, clock.ElapsedMilliseconds);
+            retiring.AddRange(old);
+            var later = new System.Windows.Forms.Timer { Interval = 250 };
+            later.Tick += delegate
+            {
+                later.Stop(); later.Dispose();
+                foreach (var w in old) { w.Dispose(); retiring.Remove(w); }
+            };
+            later.Start();
+        }
+        Log.Write("showing " + walls.Count + " of " + Expected() + " (" + kept + " unchanged, layer " + layer + (N.IsWindowVisible(layer) ? ", visible" : ", HIDDEN") + ")");
         foreach (var k in new List<WorldFile>(cache.Keys)) if (!used.Contains(k)) cache.Remove(k); // free what isn't shown
         tick.Interval = Math.Max(10, 1000 / Math.Min(fps, 60));
         poll.Interval = Settings.Pause == "hidden" ? 600 : Settings.Pause == "maximized" ? 1000 : 5000;
@@ -688,17 +1123,17 @@ class App : ApplicationContext
     protected override void ExitThreadCore()
     {
         tick.Stop(); poll.Stop();
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
+        Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
         foreach (var w in waits) w.Unregister(null);
         N.UnhookWinEvent(hook);
         foreach (var w in walls) w.Dispose();
+        foreach (var w in retiring) w.Dispose();
+        retiring.Clear();
         walls.Clear();
         listener.DestroyHandle();
         tray.Visible = false;
         if (picker != null && !picker.IsDisposed) picker.Close();
-        // re-apply the current static wallpaper so Explorer repaints the desktop behind us
-        var sb = new StringBuilder(520);
-        if (N.SystemParametersInfo(0x0073 /*SPI_GETDESKWALLPAPER*/, 520, sb, 0) && sb.Length > 0)
-            N.SystemParametersInfo(0x0014 /*SPI_SETDESKWALLPAPER*/, 0, sb.ToString(), 0);
         base.ExitThreadCore();
     }
 }
@@ -709,6 +1144,10 @@ static class Program
     static void Main(string[] args)
     {
         try { N.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { } // per-monitor v2: real pixels
+        // a hiccup in a timer or a window event shouldn't take the wallpaper down: log it and carry on
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (s, e) => Log.Write("error: " + e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("crash: " + e.ExceptionObject);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         var argset = new HashSet<string>(args, StringComparer.OrdinalIgnoreCase);
@@ -751,8 +1190,12 @@ static class Program
         using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, "ASCIIPlanets.Show"))
         using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, "ASCIIPlanets.Quit"))
         {
-            if (!fresh) { show.Set(); return; }  // already running: just open its window
-            Application.Run(new App(argset.Contains("--show"), show, quit));
+            bool startup = argset.Contains("--startup");
+            if (!fresh) { if (!startup) show.Set(); return; }  // already running: just open its window
+            Log.Write("start " + Info.Version + (startup ? " (at login)" : "") + ", pid " + Process.GetCurrentProcess().Id +
+                      ", windows build " + Environment.OSVersion.Version.Build + ", screens " + Screen.AllScreens.Length);
+            Application.Run(new App(argset.Contains("--show"), startup, show, quit));
+            Log.Write("exit");
         }
     }
 }

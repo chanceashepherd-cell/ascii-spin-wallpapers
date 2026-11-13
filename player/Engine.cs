@@ -60,6 +60,7 @@ static class N
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool UpdateWindow(IntPtr h);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT v, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
@@ -281,7 +282,24 @@ class Wall : IDisposable
         sky = new Layer(this, new Rectangle(0, 0, mon.Width, mon.Height), worker, origin);
         globe = new Layer(this, box, worker, origin);  // created last, so it sits on top
         FastArea = new Rectangle(mon.X + box.X, mon.Y + box.Y, box.Width, box.Height);
+        // paint now, so the new world is fully on screen before whatever was there before is removed
+        N.UpdateWindow(sky.Handle);
+        N.UpdateWindow(globe.Handle);
     }
+
+    /// What this wall shows (screen, render, colors, layer); an identical one can be kept instead of rebuilt.
+    public string Key;
+
+    /// Save what's on screen as a picture. Called before the first tick, so it's exactly frame 0: set as the
+    /// normal Windows wallpaper, it's what you see at login until the animation starts, from the same frame.
+    public void SaveStill(string path)
+    {
+        N.GdiFlush();
+        using (var bmp = new Bitmap(Mon.Width, Mon.Height, Mon.Width * 4, System.Drawing.Imaging.PixelFormat.Format32bppRgb, backBits))
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+    }
+
+    public IntPtr ParentWindow { get { return parent; } }
 
     /// Still attached to the desktop? (Explorer can tear the wallpaper layer down, e.g. on a wallpaper change)
     public bool Alive
