@@ -1,4 +1,4 @@
-﻿// ASCII Planets: spinning ASCII-art worlds as a live desktop wallpaper.
+// ASCII Planets: spinning ASCII-art worlds as a live desktop wallpaper.
 // Everything (the player and all the worlds) is in this one exe. Run it once to install.
 using System;
 using System.Collections.Generic;
@@ -17,7 +17,7 @@ using Microsoft.Win32;
 static class Info
 {
     public const string Name = "ASCII Planets";
-    public const string Version = "2.5";
+    public const string Version = "2.6";
     public const string Publisher = "Chance Shepherd";
     public const string Url = "https://github.com/chanceashepherd-cell/ascii-spin-wallpapers";
     public static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);
@@ -625,7 +625,7 @@ class PickerForm : Form
         foreach (var n in names)
         {
             string body = n;
-            worldLines.Add(Ui.Line(this, "", x, y, Ui.Dim, delegate { app.SetWorld(PickerForm.Id(screens[current]), body); Refresh(); }));
+            worldLines.Add(Ui.Line(this, "", x, y, Ui.Dim, delegate { app.SetWorld(screens[current], body); Refresh(); }));
             y += lh;
         }
         y += Ui.S(16);
@@ -662,6 +662,17 @@ class PickerForm : Form
 
     public static string Slot(Screen s) { return s.DeviceName.TrimStart('\\', '.'); }  // "\\.\DISPLAY1" -> "DISPLAY1"
 
+    /// This monitor in the current setup, like "BOE0B74 with MSI3CA7" or "BOE0B74 alone". Worlds are
+    /// remembered per setup, so the laptop can be earth on its own and the moon next to the big monitor.
+    public static string Key(Screen s)
+    {
+        string me = Id(s);
+        var others = new List<string>();
+        foreach (var o in Screen.AllScreens) if (o.DeviceName != s.DeviceName) others.Add(Id(o));
+        others.Sort(StringComparer.OrdinalIgnoreCase);
+        return others.Count == 0 ? me + " alone" : me + " with " + string.Join("+", others);
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct DISPLAY_DEVICE
     {
@@ -683,10 +694,14 @@ class PickerForm : Form
         if (modelCache.TryGetValue(adapter, out m)) return m;
         var dd = new DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
         m = null;
-        if (EnumDisplayDevices(adapter, 0, ref dd, 1 /*EDD_GET_DEVICE_INTERFACE_NAME*/) && !string.IsNullOrEmpty(dd.DeviceID))
+        // an output can list a monitor that was there before; take the one that's actually on (ACTIVE)
+        for (uint i = 0; i < 8 && EnumDisplayDevices(adapter, i, ref dd, 1 /*EDD_GET_DEVICE_INTERFACE_NAME*/); i++)
         {
-            var parts = dd.DeviceID.Split('#');
-            if (parts.Length > 1 && parts[1].Length > 0) m = parts[1];
+            var parts = (dd.DeviceID ?? "").Split('#');
+            if (parts.Length < 2 || parts[1].Length == 0) continue;
+            if (m == null || (dd.StateFlags & 1) != 0) m = parts[1];
+            if ((dd.StateFlags & 1) != 0) break;
+            dd = new DISPLAY_DEVICE(); dd.cb = Marshal.SizeOf(dd);
         }
         modelCache[adapter] = m;
         return m;
@@ -697,7 +712,7 @@ class PickerForm : Form
 
     public override void Refresh()
     {
-        string sel = app.WorldOn(Id(screens[current]));
+        string sel = app.WorldOn(screens[current]);
         for (int i = 0; i < names.Count; i++)
         {
             bool on = names[i] == sel;
@@ -840,12 +855,24 @@ class App : ApplicationContext
     }
 
     // ---- used by the picker
-    public string WorldOn(string id)
+    /// What this screen shows: what was picked for it in this exact setup, or else the last thing picked
+    /// for this monitor anywhere (a setup it's never been in before).
+    public string WorldOn(Screen s)
     {
         string b;
-        return Settings.Assign.TryGetValue(id, out b) && !string.IsNullOrEmpty(b) ? b : "none";
+        if (Settings.Assign.TryGetValue(PickerForm.Key(s), out b) && !string.IsNullOrEmpty(b)) return b;
+        return Settings.Assign.TryGetValue(PickerForm.Id(s), out b) && !string.IsNullOrEmpty(b) ? b : "none";
     }
-    public void SetWorld(string id, string body) { Settings.Assign[id] = body; Settings.Save(); Build(); }
+    /// A pick pins down the whole current setup (every screen as it is now), so changing a world here
+    /// never changes what another setup shows.
+    void Pin(Screen changed, string body)
+    {
+        foreach (var s in Screen.AllScreens)
+            if (s.DeviceName != changed.DeviceName) Settings.Assign[PickerForm.Key(s)] = WorldOn(s);
+        Settings.Assign[PickerForm.Key(changed)] = body;
+        Settings.Assign[PickerForm.Id(changed)] = body;
+    }
+    public void SetWorld(Screen s, string body) { Pin(s, body); Settings.Save(); Build(); }
     public void SetSpeed(double v) { Settings.Speed = v; foreach (var w in walls) w.Speed = v; Settings.Save(); }
     public void SetColors(bool on) { Settings.Colors = on; Settings.Save(); Build(); }
     public void SetLockScreen(bool on)
@@ -863,12 +890,12 @@ class App : ApplicationContext
         var used = new List<string>();
         foreach (var s in Screen.AllScreens)
         {
-            string cur = WorldOn(PickerForm.Id(s));
+            string cur = WorldOn(s);
             var choices = bodies.FindAll(b => b != cur && !used.Contains(b));
             if (choices.Count == 0) choices = bodies;
             string pick = choices[rng.Next(choices.Count)];
             used.Add(pick);
-            Settings.Assign[PickerForm.Id(s)] = pick;
+            Pin(s, pick);
         }
         Settings.Save();
         Build();
@@ -905,7 +932,7 @@ class App : ApplicationContext
     void UpdateTray()
     {
         var showing = new List<string>();
-        foreach (var s in Screen.AllScreens) { string b = WorldOn(PickerForm.Id(s)); if (b != "none") showing.Add(b); }
+        foreach (var s in Screen.AllScreens) { string b = WorldOn(s); if (b != "none") showing.Add(b); }
         string tip = "ascii planets" + (manualPause ? " (paused)" : showing.Count > 0 ? ": " + string.Join(", ", showing) : "");
         tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         pauseItem.Text = manualPause ? "resume" : "pause";
@@ -945,7 +972,7 @@ class App : ApplicationContext
     int Expected()
     {
         int n = 0;
-        foreach (var s in Screen.AllScreens) { string b = WorldOn(PickerForm.Id(s)); if (b != "none" && Library.Best(b, s.Bounds) != null) n++; }
+        foreach (var s in Screen.AllScreens) { string b = WorldOn(s); if (b != "none" && Library.Best(b, s.Bounds) != null) n++; }
         return n;
     }
 
@@ -990,7 +1017,7 @@ class App : ApplicationContext
         var used = new HashSet<WorldFile>();
         foreach (var screen in Screen.AllScreens)
         {
-            string body = WorldOn(PickerForm.Id(screen));
+            string body = WorldOn(screen);
             if (body == "none") { try { Backdrop.RestoreScreen(Settings, screen); } catch (Exception e) { Log.Write("restore: " + e.Message); } continue; }
             var file = Library.Best(body, screen.Bounds);
             if (file == null) continue;
